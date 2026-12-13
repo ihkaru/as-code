@@ -159,14 +159,18 @@ def clean_page_text(page_text: str) -> str:
 def add_anchors_to_text(raw_text: str, doc_id: str = "") -> str:
     """Insert deterministic Markdown headings, page markers, and <a id="..."></a> anchors losslessly."""
     pages = raw_text.split("\f")
-    patch_dir = ROOT / "corpus" / "patches" / doc_id if doc_id else None
+    patches_root = (ROOT / "corpus" / "patches").resolve()
+    safe_id = slugify(doc_id) if doc_id else ""
+    patch_dir = (patches_root / safe_id).resolve() if safe_id else None
+    if patch_dir and not patch_dir.is_relative_to(patches_root):
+        raise ValueError(f"Unsafe patch path for doc_id: {doc_id}")
     numbered_lines: list[str] = []
     for page_num, page_text in enumerate(pages, start=1):
         if page_num == len(pages) and not page_text.strip():
             continue
         numbered_lines.append(f"<!-- page: {page_num} -->")
-        patch_file = (patch_dir / f"page-{page_num}.md") if patch_dir else None
-        if patch_file and patch_file.exists():
+        patch_file = (patch_dir / f"page-{page_num}.md").resolve() if patch_dir else None
+        if patch_file and patch_file.is_relative_to(patches_root) and patch_file.exists():
             numbered_lines.extend(patch_file.read_text(encoding="utf-8").splitlines())
         else:
             numbered_lines.extend(clean_page_text(page_text).splitlines())

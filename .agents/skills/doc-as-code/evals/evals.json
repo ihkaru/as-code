@@ -1,0 +1,59 @@
+{
+  "skill_name": "doc-as-code",
+  "trigger_evals": {
+    "positive": [
+      {
+        "id": 1,
+        "prompt": "Map these company SOP PDFs and compliance Excel matrices into lossless Markdown, decision tables, and a --json CLI so we can predict required approvals.",
+        "expected_behavior": "Triggers doc-as-code skill."
+      },
+      {
+        "id": 2,
+        "prompt": "Audit OCR typos in our extracted policy Markdown files and set up a quality gate before mapping rules.",
+        "expected_behavior": "Triggers doc-as-code skill."
+      },
+      {
+        "id": 3,
+        "prompt": "Convert these regulatory decrees and spreadsheets into as-code with verifiable source_ref citations and a Mermaid visual map.",
+        "expected_behavior": "Triggers doc-as-code skill."
+      }
+    ],
+    "negative": [
+      {
+        "id": 4,
+        "prompt": "Merge report_a.pdf and report_b.pdf into one PDF and rotate page 2 by 90 degrees.",
+        "expected_behavior": "Does NOT trigger doc-as-code skill (simple PDF manipulation)."
+      },
+      {
+        "id": 5,
+        "prompt": "Fill out the interactive fields in W-9.pdf with my company tax ID.",
+        "expected_behavior": "Does NOT trigger doc-as-code skill (PDF form filling)."
+      },
+      {
+        "id": 6,
+        "prompt": "Fix a CSS layout bug in our React navbar component.",
+        "expected_behavior": "Does NOT trigger doc-as-code skill (unrelated general coding)."
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Run backend detection and corpus quality gate on the self-mapped docs/ folder.",
+      "expectations": [
+        "route_backends.py --json returns ok=true with recommended_pipeline",
+        "check_text_quality.py docs --json returns flagged_pages_total=0",
+        "./ascode validate --json returns ok=true"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Predict readiness actions from repo state and verify citations include page numbers.",
+      "expectations": [
+        "./ascode predict --json returns prioritized next_policy_actions",
+        "Every action includes source_refs resolving to valid docs/ anchors",
+        "Citations include excerpt and page metadata"
+      ]
+    }
+  ]
+}

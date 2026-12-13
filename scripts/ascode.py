@@ -64,8 +64,8 @@ def resolve_ref(ref: str, docs: dict[str, dict]) -> tuple[bool, dict | None]:
         path_part, anchor = ref.split("#", 1)
     else:
         path_part, anchor = ref, None
-    target = ROOT / path_part
-    if not target.exists():
+    target = (ROOT / path_part).resolve()
+    if not target.is_relative_to(ROOT.resolve()) or not target.exists():
         return False, None
     for doc in docs.values():
         if doc["path"] == path_part:

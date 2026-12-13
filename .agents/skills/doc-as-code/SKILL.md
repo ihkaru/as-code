@@ -6,7 +6,10 @@ description: >-
   version-controlled as-code representations with deterministic rules, visual
   maps, and agent-ready CLI contracts. Use when converting, structuring,
   auditing, predicting policy/rule impacts, or building CLI/agent tooling over
-  unstructured or tabular documents in any domain.
+  unstructured or tabular documents. Do NOT use for simple PDF merge/split,
+  form filling, or general coding unrelated to document-to-code mapping.
+license: MIT
+compatibility: Python 3.10+; optional pdftotext/pdftoppm, Docling, MinerU, fastexcel, or zen-engine.
 ---
 
 # Document-to-Code (`doc-as-code`)

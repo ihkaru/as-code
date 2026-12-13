@@ -87,6 +87,27 @@ class TestAsCodeCLI(unittest.TestCase):
         self.assertIn("ACT-REPAIR-OCR-PAGES", res_rev["data"]["markdown"])
         self.assertIn("docs/spec/extraction-pipeline.md#sec-2", res_rev["data"]["markdown"])
 
+    def test_skill_validator_and_helpers(self) -> None:
+        skill_dir = ROOT / ".agents" / "skills" / "doc-as-code"
+        for script, arg in [
+            ("validate_skill.py", str(skill_dir)),
+            ("route_backends.py", None),
+            ("check_text_quality.py", str(ROOT / "docs")),
+        ]:
+            cmd = [sys.executable, str(skill_dir / "scripts" / script)]
+            if arg:
+                cmd.append(arg)
+            cmd.append("--json")
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["ok"], payload)
+
+    def test_reject_path_traversal_ref(self) -> None:
+        code, res = run_cli("get", "../../etc/passwd", "--json")
+        self.assertEqual(code, 3)
+        self.assertFalse(res["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
