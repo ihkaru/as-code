@@ -16,7 +16,7 @@ Read only the top verdict card of `REVIEW.md` first:
 When generating `REVIEW.md` or any human review summary:
 - **Never Truncate References:** Render *all* `source_refs` for every rule/prediction—never slice (e.g., `[:2]`).
 - **Dual Links (Canonical + Physical):** Pair each canonical Markdown anchor link (`[doc.md#anchor](docs/...)`) with its physical raw source link (`[Source.pdf](corpus/raw/...)`) so reviewers can inspect either with `Ctrl+Click`.
-- **Inline Linkification:** Convert document names/aliases mentioned inside action prose into clickable relative Markdown links.
+- **Inline Linkification & Deterministic Gate:** Convert document names/aliases (`id`, `aliases`, or `<Kind ... Num/Year>`) mentioned inside action prose into clickable relative Markdown links. `validate` / `doctor` MUST fail with `UNLINKED_DOC_MENTION` if any known document mention remains plain text in `REVIEW.md`.
 - **Portable Relative Paths Only:** Never emit absolute paths or `file://` URIs in committed Markdown briefings so links work on any machine after `git clone`.
 
 ## 2. Tier 2 — Visual Map, Scenarios & Exceptions (`<details>`)

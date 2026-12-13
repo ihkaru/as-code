@@ -153,6 +153,20 @@ class TestAsCodeCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(res["data"]["docs_validated"], 2)
 
+    def test_unlinked_mention_auto_linkified_and_gated(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import ascode  # noqa: E402
+
+        fake_docs = {
+            "policy-12-2026": {"id": "policy-12-2026", "path": "docs/policy-12-2026.md", "meta": {"aliases": ["Retention Policy"]}},
+        }
+        pats = ascode._doc_mention_patterns(fake_docs)
+        linked = ascode._linkify_mentions("Update Policy 12/2026 and Retention Policy now.", pats)
+        self.assertIn("[Policy 12/2026](docs/policy-12-2026.md)", linked)
+        self.assertIn("[Retention Policy](docs/policy-12-2026.md)", linked)
+        self.assertEqual(ascode._find_unlinked_mentions(linked, pats), [])
+        self.assertEqual(len(ascode._find_unlinked_mentions("Plain Policy 12/2026 text", pats)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

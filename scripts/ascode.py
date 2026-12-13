@@ -671,6 +671,57 @@ def cmd_predict(args: argparse.Namespace) -> int:
     )
 
 
+def _doc_mention_patterns(docs: dict[str, dict]) -> list[tuple[re.Pattern, dict]]:
+    """Build domain-agnostic regex patterns matching doc IDs, explicit aliases, and <Kind ... Num/Year> citations."""
+    patterns: list[tuple[re.Pattern, dict]] = []
+    for doc in docs.values():
+        for alias in doc["meta"].get("aliases", []):
+            if alias:
+                patterns.append((re.compile(rf"(?<!\w){re.escape(alias)}(?!\w)"), doc))
+        m = re.match(r"^([a-z]+)(?:-[a-z0-9]+)*-(\d+)-(\d{4})$", doc["id"])
+        if m:
+            kind, num, year = m.groups()
+            pat = re.compile(rf"\b{re.escape(kind)}(?:\s+[A-Za-z0-9.-]+){{0,3}}\s+{num}/{year}\b", re.I)
+            patterns.append((pat, doc))
+        patterns.append((re.compile(rf"(?<![\w/-]){re.escape(doc['id'])}(?![\w/-])"), doc))
+    return patterns
+
+
+def _linkify_mentions(text: str, patterns: list[tuple[re.Pattern, dict]]) -> str:
+    """Replace unlinked document mentions in plain prose segments with relative Markdown links."""
+    tokens = re.split(r"(\[[^\]]+\]\([^)]+\)|`[^`]+`)", text)
+    out: list[str] = []
+    for idx, seg in enumerate(tokens):
+        if idx % 2 == 1:
+            out.append(seg)
+            continue
+        for pat, doc in patterns:
+            # Re-split each pass so newly created [...] (...) links aren't double-wrapped
+            sub_tokens = re.split(r"(\[[^\]]+\]\([^)]+\))", seg)
+            rebuilt = []
+            for s_idx, sub in enumerate(sub_tokens):
+                if s_idx % 2 == 1:
+                    rebuilt.append(sub)
+                else:
+                    rebuilt.append(pat.sub(lambda m, p=doc["path"]: f"[{m.group(0)}]({p})", sub))
+            seg = "".join(rebuilt)
+        out.append(seg)
+    return "".join(out)
+
+
+def _find_unlinked_mentions(text: str, patterns: list[tuple[re.Pattern, dict]]) -> list[dict]:
+    """Detect any plain-text document mention that should have been a clickable Markdown link."""
+    hits: list[dict] = []
+    tokens = re.split(r"(\[[^\]]+\]\([^)]+\)|`[^`]+`)", text)
+    for idx, seg in enumerate(tokens):
+        if idx % 2 == 1:
+            continue
+        for pat, doc in patterns:
+            for m in pat.finditer(seg):
+                hits.append({"mention": m.group(0), "expected_target": doc["path"]})
+    return hits
+
+
 def _run_validation() -> dict:
     docs = _load_docs_indexed()
     rules = load_rules()
@@ -736,6 +787,15 @@ def _run_validation() -> dict:
                 ok, _ = resolve_ref_indexed(target, cur)
                 if not ok:
                     errors.append({"file": "REVIEW.md", "code": "BROKEN_REVIEW_ANCHOR", "target": target})
+
+        # Gate: ensure document mentions inside Action cells of REVIEW.md are clickable links
+        patterns = _doc_mention_patterns(docs)
+        for line in review_text.splitlines():
+            if line.startswith("| P") and "|" in line:
+                cols = [c.strip() for c in line.strip("|").split("|")]
+                if len(cols) >= 4:
+                    for hit in _find_unlinked_mentions(cols[3], patterns):
+                        errors.append({"file": "REVIEW.md", "code": "UNLINKED_DOC_MENTION", **hit})
 
     conn.close()
     return {
@@ -862,11 +922,10 @@ def _build_review_markdown() -> str:
     sample_ref = f"{first_doc['id']}#{first_doc['anchors'][0]}" if first_doc and first_doc["anchors"] else (first_doc["id"] if first_doc else "<doc-id>")
     sample_word = next((w for w in re.findall(r"[A-Za-z]{5,}", first_doc["meta"].get("title", "")) if w.lower() not in {"untuk", "tentang", "nomor", "tahun"}), "data") if first_doc else "policy"
 
+    mention_patterns = _doc_mention_patterns(docs)
+
     def linkify_action(text: str) -> str:
-        for doc in docs.values():
-            if doc["id"] in text:
-                text = text.replace(doc["id"], f"[{doc['id']}]({doc['path']})")
-        return text
+        return _linkify_mentions(text, mention_patterns)
 
     attention_count = len(flagged_docs) + len(harm_docs) + gaps["missing_external_docs_count"] + gaps["missing_rules_count"]
     verdict = "READY FOR FAST SIGN-OFF" if attention_count == 0 else f"NEEDS FOCUSED REVIEW ({attention_count} exception item(s))"

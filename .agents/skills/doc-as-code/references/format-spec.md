@@ -11,6 +11,8 @@ Every document uses YAML frontmatter + structured Markdown:
 id: "policy-retention-2026"
 type: "normative"             # normative | procedural | directive | record
 title: "Enterprise Data Retention Policy 2026"
+aliases:                      # optional short citations auto-linked in briefings
+  - "Retention Policy 2026"
 scope: "org-global"           # domain, org, or jurisdiction identifier
 effective_date: "2026-01-01"
 status: "active"              # active | amended | superseded | needs_harmonization | draft
