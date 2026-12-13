@@ -1,94 +1,138 @@
 # as-code
 
-> **Lossless Document-to-Code (`doc-as-code`)** — A domain-agnostic framework, Agent Skill, and agent-ready CLI for mapping heterogeneous, non-standardized documents (laws, technical guidelines, decrees, SOPs, and Excel workbooks) into version-controlled Markdown, structured tables, executable rules, and visual maps without losing critical details.
+> **Turn unstructured regulations, SOPs, decrees, and spreadsheets into deterministic, citation-backed predictions—without losing a single detail.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![Agent Ready](https://img.shields.io/badge/Agent--Ready-CLI%20%2B%20SKILL.md-10B981.svg)](AGENTS.md)
+
+Unstructured PDFs, scanned decrees, and formula-heavy Excel workbooks make policy impact hard to trace and slow to predict. **`as-code`** (`doc-as-code`) is a domain-agnostic framework, **Agent Skill**, and **zero-dependency CLI** that maps heterogeneous documents into version-controlled Markdown, structured tables, and executable rules so humans and AI agents can **predict what action or policy applies next in milliseconds—with verbatim clause and page citations**.
+
+---
+
+## How It Works (In Action)
+
+```mermaid
+flowchart LR
+  Raw["Heterogeneous Corpus<br/>(Laws, SOPs, Decrees, XLSX)"] --> Router["Smart Tiered Extraction<br/>(Fast-Path + Formula XML)"]
+  Router --> Gate{"Unsupervised<br/>Quality Gate"}
+  Gate -- "clean (>=85)" --> Docs["docs/<br/>Canonical MD + Anchors"]
+  Gate -- "flagged (<85)" --> Patch["corpus/patches/<br/>Surgical VLM Overlay"] --> Docs
+  Router --> Tables["tables/<br/>CSV + datapackage.json"]
+  Docs --> Rules["rules/<br/>Decision Tables & Roadmaps"]
+  Tables --> Rules
+  Rules --> CLI["./ascode CLI<br/>predict · eval · trace · get"]
+  CLI --> Review["REVIEW.md & visual-map.md<br/>(Top-Down Human Audit)"]
+```
+
+### Real Output: `./ascode predict --json`
+
+Instead of guessing from raw prose, querying current state returns **prioritized next actions** grounded in verifiable `source_refs` and page numbers:
+
+```json
+{
+  "ok": true,
+  "command": "predict",
+  "data": {
+    "scope": "repo-self",
+    "as_of_date": "2026-12-13",
+    "next_policy_actions": [
+      {
+        "policy_id": "ACT-REPAIR-OCR-PAGES",
+        "priority": 1,
+        "urgency": "high",
+        "action": "Render flagged pages from raw PDFs and store surgical repairs in corpus/patches/<doc-id>/page-<N>.md.",
+        "owner": "Ingestion Maintainer",
+        "source_refs": [
+          "docs/spec/extraction-pipeline.md#sec-2",
+          "docs/spec/extraction-pipeline.md#sec-3"
+        ]
+      }
+    ]
+  },
+  "citations": [
+    {
+      "source_ref": "docs/spec/extraction-pipeline.md#sec-2",
+      "doc_id": "extraction-pipeline",
+      "excerpt": "Score each extracted page from 0 to 100 using noise ratio, OCR anomaly density, and whitespace bloat...",
+      "page": 1
+    }
+  ]
+}
+```
+
+---
+
+## Core Capabilities
+
+| Challenge | How `as-code` Solves It | Artifact |
+|---|---|---|
+| **Loss of legal/procedural detail** | Preserves exact wording, `<!-- page: N -->` provenance, and `<a id="..."></a>` anchors | [`docs/`](docs/spec/ascode-governance.md) |
+| **OCR typos & broken scans** | Fast-path + unsupervised quality gate (`~144 ms / 236 pages`) flags only bad pages for surgical `corpus/patches/` | [`check_text_quality.py`](.agents/skills/doc-as-code/scripts/check_text_quality.py) |
+| **Hidden Excel formulas** | Extracts clean UTF-8 CSVs alongside Frictionless `datapackage.json` preserving `Sheet!Cell` formulas | [`tables/`](.agents/skills/doc-as-code/references/format-spec.md) |
+| **Slow policy/impact prediction** | Declarative decision tables (`eval`) and state-to-action rules (`predict`) with mandatory `source_ref`s | [`rules/`](rules/repo-readiness-roadmap.json) |
+| **Hard-to-audit changes** | Auto-generated Mermaid dependency maps + single-page `REVIEW.md` with portable relative links | [`REVIEW.md`](REVIEW.md), [`visual-map.md`](reports/visual-map.md) |
+| **AI agent context bloat** | `./ascode schema --json` progressive introspection + domain-agnostic `SKILL.md` | [`AGENTS.md`](AGENTS.md), [`SKILL.md`](.agents/skills/doc-as-code/SKILL.md) |
+
+---
 
 ## Self-Hosted by Design
 
 Before mapping any external corpus, **`as-code` maps itself**:
-- Its own governance & traceability specification lives in [`docs/spec/ascode-governance.md`](docs/spec/ascode-governance.md) and [`docs/spec/extraction-pipeline.md`](docs/spec/extraction-pipeline.md).
-- Its own quality gate and repository readiness rules live in [`rules/quality-gate.json`](rules/quality-gate.json) and [`rules/repo-readiness-roadmap.json`](rules/repo-readiness-roadmap.json).
-- Its own visual dependency map and human review briefing are generated from those specs into [`reports/visual-map.md`](reports/visual-map.md) and [`REVIEW.md`](REVIEW.md).
-
-Local raw corpora (`corpus/raw/`, `corpus/patches/`, `sandbox/`) are **gitignored by default** so domain-specific or sensitive files never leak into the framework repository.
-
----
-
-## Core Architecture
-
-1. **Lossless Canonical Layer (`docs/`):** Source documents represented as Markdown + YAML frontmatter with `<!-- page: N -->` provenance and stable `<a id="..."></a>` anchors. Scanned pages failing the quality gate are repaired via surgical VLM/OCR patch overlays (`corpus/patches/<doc-id>/page-<N>.md`) while keeping `corpus/raw/` immutable.
-2. **Tabular Layer (`tables/`):** Spreadsheets decomposed into UTF-8 CSVs + Frictionless `datapackage.json` descriptors preserving cell formulas (`Sheet!Cell`).
-3. **Executable & Predictive Rules (`rules/`):** Declarative DMN-style decision tables (`eval`) and forward-looking policy/action rules (`predict`) where every rule carries verifiable `source_ref` citations.
-4. **Agent-Ready CLI (`./ascode`):** Zero-dependency Python CLI supporting `--json`, `schema` introspection (progressive disclosure), `predict`, `eval`, `trace`, `get`, `visualize`, `review`, and `validate`.
-5. **Domain-Agnostic Agent Skill (`.agents/skills/doc-as-code/`):** Reusable skill package for AI coding agents (`SKILL.md`, `references/`, `inspect_corpus.py`, `check_text_quality.py`).
-
----
-
-## Repository Layout
-
-```text
-.
-├── ascode                          # Executable agent-ready CLI entrypoint
-├── AGENTS.md                       # Behavioral instructions for AI coding agents
-├── REVIEW.md                       # Single-entry human review briefing (relative links)
-├── .agents/skills/doc-as-code/     # Domain-agnostic Agent Skill (SKILL.md + scripts + refs)
-├── docs/spec/                      # Self-mapped canonical specs (add your domain docs under docs/)
-├── rules/                          # Decision tables & predictive action rules
-├── tables/                         # Extracted CSVs + Frictionless datapackage.json
-├── reports/visual-map.md           # Auto-generated Mermaid hierarchy & policy-trigger map
-├── scripts/                        # Extraction, CLI implementation, and CI workflow template
-└── tests/                          # Golden scenario test suite
-```
+- Its own governance & extraction rules live in [`docs/spec/ascode-governance.md`](docs/spec/ascode-governance.md) and [`docs/spec/extraction-pipeline.md`](docs/spec/extraction-pipeline.md).
+- Its own quality thresholds and readiness rules live in [`rules/quality-gate.json`](rules/quality-gate.json) and [`rules/repo-readiness-roadmap.json`](rules/repo-readiness-roadmap.json).
+- Local domain corpora (`corpus/raw/`, `corpus/patches/`, `sandbox/`) are **gitignored by default** so private or domain-specific files never leak into the framework repository.
 
 ---
 
 ## Quickstart
 
-Requires **Python 3.10+** (zero external pip dependencies for core CLI, quality gate, and tests; `pdftotext` when extracting local PDFs).
+Requires **Python 3.10+** (zero external `pip` dependencies for the core CLI, quality gate, and tests).
 
 ```bash
-# 1. Discover CLI capabilities on demand
+# 1. Discover CLI capabilities on demand (progressive disclosure)
 ./ascode schema --json
 
-# 2. Validate frontmatter, physical source files, anchor refs, and REVIEW.md links
+# 2. Validate frontmatter, source files, anchor refs, and REVIEW.md links
 ./ascode validate --json
 
-# 3. Evaluate a decision table (e.g., quality-gate)
-./ascode eval --rule quality-gate --input '{"quality_score": 72}' --json
-
-# 4. Predict prioritized next actions with verbatim citations & page numbers
+# 3. Predict prioritized next actions with verbatim citations
 ./ascode predict --json
 
-# 5. Fetch a verbatim section + page provenance
-./ascode get "ascode-governance#sec-2" --json
+# 4. Evaluate a decision table deterministically
+./ascode eval --rule quality-gate --input '{"quality_score": 72}' --json
 
-# 6. Trace document hierarchy
+# 5. Fetch a verbatim section + page provenance, or trace document hierarchy
+./ascode get "ascode-governance#sec-2" --json
 ./ascode trace ascode-governance --json
 
-# 7. Refresh visual map & human review briefing
+# 6. Refresh visual dependency map & single-entry human review briefing
 ./ascode visualize --out reports/visual-map.md
 ./ascode review --out REVIEW.md
+
+# 7. Run golden scenario tests
+python3 -m unittest discover -s tests -v
 ```
 
 ### Mapping Your Own Documents
 
 ```bash
-# 1. Inventory & classify your raw directory (PDF, DOCX, XLSX, CSV)
+# 1. Detect the smartest available extraction/rule backends on your machine
+python3 .agents/skills/doc-as-code/scripts/route_backends.py --json
+
+# 2. Inventory & classify raw files (PDF, DOCX, XLSX, CSV)
 python3 .agents/skills/doc-as-code/scripts/inspect_corpus.py path/to/raw --json
 
-# 2. Run unsupervised OCR/extraction quality gate on extracted Markdown
+# 3. Gate extracted Markdown pages for OCR/layout anomalies before mapping rules
 python3 .agents/skills/doc-as-code/scripts/check_text_quality.py docs --json
-
-# 3. Run golden scenario test suite
-python3 -m unittest discover -s tests -v
 ```
 
 ---
 
-## Human Review Entry Point
+## For Humans vs. For AI Agents
 
-Open **[REVIEW.md](REVIEW.md)** for a single-page, top-down audit briefing with portable relative links to canonical Markdown anchors and source files.
+- **Human Reviewers:** Start at **[REVIEW.md](REVIEW.md)** for a top-down, `Ctrl+Click` audit briefing linking directly to visual maps, policy predictions, and canonical sources.
+- **AI Coding Agents:** Read **[AGENTS.md](AGENTS.md)** and load the **[`doc-as-code`](.agents/skills/doc-as-code/SKILL.md)** skill for behavioral rules, SOTA backend selection ([tooling-stack.md](.agents/skills/doc-as-code/references/tooling-stack.md)), and verification gates.
 
 ## License
 
