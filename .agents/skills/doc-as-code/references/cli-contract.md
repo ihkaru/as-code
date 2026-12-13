@@ -24,8 +24,9 @@ All CLI tools built with `doc-as-code` MUST follow these rules so autonomous age
 ```
 
 ## 3. Standard Subcommands
+- `doctor [--fix] [--strict]` — Run environment, index freshness, validation, quality gate, gap, skill, and hygiene diagnostics (`pass`/`warn`/`fail` + `next_steps`).
 - `inspect` — Inventory documents, anchors, tables, processes, and rules.
-- `index` — Incrementally build/update the SQLite WAL + FTS5 + bitemporal index (`.ascode/index.db`).
+- `index [--force]` — Incrementally build/update the SQLite WAL + FTS5 + bitemporal index (`.ascode/index.db`) using `(mtime_ns, size)` caching.
 - `search <query> [--as-of YYYY-MM-DD]` — Full-text FTS5 search across all indexed clauses with point-in-time filtering.
 - `get <anchor-ref>` — Return exact canonical text + metadata for `doc-id#anchor`.
 - `trace <doc-id>` — Show parent/child/supersession graph for a document.

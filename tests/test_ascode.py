@@ -31,16 +31,16 @@ class TestAsCodeCLI(unittest.TestCase):
         self.assertGreaterEqual(res["data"]["source_refs_verified"], 15)
 
     def test_incremental_sqlite_index_and_bitemporal_search(self) -> None:
-        code1, res1 = run_cli("index", "--json")
+        code1, res1 = run_cli("index", "--force", "--json")
         self.assertEqual(code1, 0)
         self.assertGreaterEqual(res1["data"]["total_nodes"], 6)
 
-        # Second run must be incremental (zero inserts/updates)
+        # Second run must hit the mtime_ns fast-path without re-reading files
         code2, res2 = run_cli("index", "--json")
         self.assertEqual(code2, 0)
         self.assertEqual(res2["data"]["inserted"], 0)
         self.assertEqual(res2["data"]["updated"], 0)
-        self.assertEqual(res2["data"]["unchanged"], res1["data"]["total_nodes"])
+        self.assertEqual(res2["data"]["skipped_mtime"], 2)
 
         # FTS5 active search
         code_s, res_s = run_cli("search", "quality", "--as-of", "2026-12-13", "--json")
@@ -51,6 +51,24 @@ class TestAsCodeCLI(unittest.TestCase):
         code_old, res_old = run_cli("search", "quality", "--as-of", "2025-01-01", "--json")
         self.assertEqual(code_old, 0)
         self.assertEqual(res_old["data"]["count"], 0)
+
+    def test_doctor_fix_and_strict(self) -> None:
+        code, res = run_cli("doctor", "--fix", "--strict", "--json")
+        self.assertEqual(code, 0, res)
+        self.assertEqual(res["status"], "pass")
+        check_ids = {c["id"] for c in res["data"]["checks"]}
+        self.assertTrue(
+            {
+                "python_runtime",
+                "extraction_backends",
+                "sqlite_index_freshness",
+                "integrity_validation",
+                "extraction_quality_gate",
+                "corpus_completeness_gaps",
+                "agent_skill_health",
+                "git_hygiene",
+            }.issubset(check_ids)
+        )
 
     def test_gaps_and_trace(self) -> None:
         code_g, res_g = run_cli("gaps", "--json")

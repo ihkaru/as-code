@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Agent-ready CLI for doc-as-code: scalable SQLite FTS5/bitemporal index, processes, rules, gaps, visualize, review, validate."""
+"""Agent-ready CLI for doc-as-code: mtime-cached SQLite FTS5/bitemporal index, doctor, processes, rules, gaps."""
 
 import argparse
 import hashlib
+import importlib.util
 import json
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,7 +19,23 @@ DOCS_DIR = ROOT / "docs"
 TABLES_DIR = ROOT / "tables"
 RULES_DIR = ROOT / "rules"
 PROCESSES_DIR = ROOT / "processes"
+SKILL_DIR = ROOT / ".agents" / "skills" / "doc-as-code"
 INDEX_DB = ROOT / ".ascode" / "index.db"
+
+REQUIRED_FRONTMATTER = {"id", "type", "title", "effective_date", "status", "source_file", "source_sha256"}
+FORBIDDEN_TRACKED_PREFIXES = ("corpus/raw/", "corpus/patches/", "sandbox/", ".ascode/")
+
+
+def emit(payload: dict, code: int = 0) -> int:
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return code
+
+
+def err_payload(command: str, code: str, message: str, next_steps: list[dict] | None = None, retryable: bool = False) -> dict:
+    err: dict = {"code": code, "message": message, "retryable": retryable}
+    if next_steps:
+        err["next_steps"] = next_steps
+    return {"ok": False, "command": command, "error": err}
 
 
 def parse_frontmatter(md_path: Path) -> tuple[dict, str]:
@@ -35,8 +56,7 @@ def parse_frontmatter(md_path: Path) -> tuple[dict, str]:
         current_list_key = None
         if ":" in line:
             k, v = line.split(":", 1)
-            k = k.strip()
-            v = v.strip()
+            k, v = k.strip(), v.strip()
             if v == "[]":
                 meta[k] = []
             elif v == "":
@@ -47,38 +67,44 @@ def parse_frontmatter(md_path: Path) -> tuple[dict, str]:
     return meta, body
 
 
-def load_all_docs() -> dict[str, dict]:
-    docs = {}
-    if not DOCS_DIR.exists():
-        return docs
-    for p in sorted(DOCS_DIR.rglob("*.md")):
-        meta, body = parse_frontmatter(p)
-        doc_id = meta.get("id", p.stem)
-        anchors = re.findall(r'<a id="([^"]+)"></a>', body)
-        docs[doc_id] = {
-            "id": doc_id,
-            "path": str(p.relative_to(ROOT)),
-            "meta": meta,
-            "anchors": anchors,
-            "body": body,
-        }
-    return docs
+def _scan_markdown_files(directory: Path) -> list[tuple[Path, str, int, int]]:
+    """Fast os.scandir traversal returning (abs_path, rel_path, mtime_ns, size_bytes)."""
+    results: list[tuple[Path, str, int, int]] = []
+    if not directory.exists():
+        return results
+
+    def _walk(cur: Path) -> None:
+        with os.scandir(cur) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                _walk(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".md"):
+                st = entry.stat(follow_symlinks=False)
+                p = Path(entry.path)
+                results.append((p, str(p.relative_to(ROOT)), st.st_mtime_ns, st.st_size))
+
+    _walk(directory)
+    return results
 
 
-def load_processes() -> list[dict]:
-    if not PROCESSES_DIR.exists():
+def _load_json_files(directory: Path) -> list[tuple[str, dict]]:
+    if not directory.exists():
         return []
-    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(PROCESSES_DIR.glob("*.json"))]
+    out = []
+    with os.scandir(directory) as it:
+        for entry in sorted(it, key=lambda e: e.name):
+            if entry.is_file() and entry.name.endswith(".json"):
+                out.append((entry.name[:-5], json.loads(Path(entry.path).read_text(encoding="utf-8"))))
+    return out
 
 
 def load_rules() -> dict[str, dict]:
-    if not RULES_DIR.exists():
-        return {}
-    out = {}
-    for p in sorted(RULES_DIR.glob("*.json")):
-        data = json.loads(p.read_text(encoding="utf-8"))
-        out[data.get("rule_id", p.stem)] = data
-    return out
+    return {data.get("rule_id", stem): data for stem, data in _load_json_files(RULES_DIR)}
+
+
+def load_processes() -> list[dict]:
+    return [data for _, data in _load_json_files(PROCESSES_DIR)]
 
 
 def extract_anchor_slice(body: str, anchor: str | None) -> tuple[str, int | None]:
@@ -90,46 +116,23 @@ def extract_anchor_slice(body: str, anchor: str | None) -> tuple[str, int | None
     if not m:
         return "", None
     excerpt = " ".join(m.group(1).strip().split())[:260]
-    before = body[: m.start()]
-    pages = re.findall(r"<!-- page: (\d+) -->", before)
-    page_num = int(pages[-1]) if pages else None
-    return excerpt, page_num
+    pages = re.findall(r"<!-- page: (\d+) -->", body[: m.start()])
+    return excerpt, (int(pages[-1]) if pages else None)
 
 
-def resolve_ref(ref: str, docs: dict[str, dict]) -> tuple[bool, dict | None]:
-    if "#" in ref:
-        path_part, anchor = ref.split("#", 1)
-    else:
-        path_part, anchor = ref, None
-    target = (ROOT / path_part).resolve()
-    if not target.is_relative_to(ROOT.resolve()) or not target.exists():
-        return False, None
-    for doc in docs.values():
-        if doc["path"] == path_part:
-            if anchor and anchor not in doc["anchors"]:
-                return False, None
-            excerpt, page_num = extract_anchor_slice(doc["body"], anchor)
-            cit = {"source_ref": ref, "doc_id": doc["id"], "excerpt": excerpt}
-            if page_num is not None:
-                cit["page"] = page_num
-            return True, cit
-    return True, {"source_ref": ref, "excerpt": ""}
-
-
-def emit(payload: dict, as_json: bool, code: int = 0) -> int:
-    print(json.dumps(payload, indent=2, ensure_ascii=False))
-    return code
-
-
-def sync_sqlite_index(docs: dict[str, dict]) -> dict:
-    """Incrementally update SQLite WAL + FTS5 + bitemporal graph index using SHA-256 hashes."""
-    INDEX_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(INDEX_DB)
-    cur = conn.cursor()
+def _init_schema(cur: sqlite3.Cursor) -> None:
     cur.executescript(
         """
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
+        CREATE TABLE IF NOT EXISTS file_cache (
+            doc_path TEXT PRIMARY KEY,
+            doc_id TEXT NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            meta_json TEXT NOT NULL,
+            anchors_json TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS doc_nodes (
             node_id TEXT PRIMARY KEY,
             doc_id TEXT NOT NULL,
@@ -145,6 +148,7 @@ def sync_sqlite_index(docs: dict[str, dict]) -> dict:
             content_hash TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_doc_nodes_temporal ON doc_nodes(doc_id, valid_from, valid_to);
+        CREATE INDEX IF NOT EXISTS idx_doc_nodes_path ON doc_nodes(doc_path, anchor);
         CREATE TABLE IF NOT EXISTS doc_edges (
             source_id TEXT NOT NULL,
             target_id TEXT NOT NULL,
@@ -156,89 +160,219 @@ def sync_sqlite_index(docs: dict[str, dict]) -> dict:
         """
     )
 
-    superseded_by: dict[str, str] = {}
-    for d in docs.values():
-        eff = d["meta"].get("effective_date", "1970-01-01")
-        for sup in d["meta"].get("supersedes", []):
-            if sup not in superseded_by or eff < superseded_by[sup]:
-                superseded_by[sup] = eff
 
-    stats = {"inserted": 0, "updated": 0, "unchanged": 0, "edges": 0}
-    active_nodes: set[str] = set()
+def _open_db() -> sqlite3.Connection:
+    INDEX_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(INDEX_DB)
+    _init_schema(conn.cursor())
+    return conn
 
-    for doc in docs.values():
-        doc_id = doc["id"]
-        eff_date = doc["meta"].get("effective_date", "1970-01-01")
-        valid_to = superseded_by.get(doc_id)
-        scope = doc["meta"].get("scope", doc["meta"].get("jurisdiction", "default"))
-        status = doc["meta"].get("status", "active")
-        title = doc["meta"].get("title", doc_id)
 
-        targets: list[str | None] = list(doc["anchors"]) if doc["anchors"] else [None]
-        for anc in targets:
-            node_id = f"{doc_id}#{anc}" if anc else doc_id
-            active_nodes.add(node_id)
-            excerpt, page_num = extract_anchor_slice(doc["body"], anc)
-            raw_key = f"{doc['path']}|{title}|{scope}|{status}|{eff_date}|{valid_to}|{page_num}|{excerpt}"
-            h = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+def sync_sqlite_index(force: bool = False) -> dict:
+    """Incrementally sync .ascode/index.db using (mtime_ns, size_bytes) fast-path + SHA-256."""
+    conn = _open_db()
+    cur = conn.cursor()
 
-            cur.execute("SELECT content_hash FROM doc_nodes WHERE node_id = ?", (node_id,))
-            row = cur.fetchone()
-            if row and row[0] == h:
-                stats["unchanged"] += 1
-                continue
+    scanned = _scan_markdown_files(DOCS_DIR)
+    cur.execute("SELECT doc_path, doc_id, mtime_ns, size_bytes, meta_json FROM file_cache")
+    cached_files = {row[0]: row[1:] for row in cur.fetchall()}
+
+    stats = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped_mtime": 0, "removed": 0, "edges": 0}
+    seen_paths: set[str] = set()
+    changed_docs: list[tuple[Path, str, int, int, dict, str, list[str]]] = []
+    all_metas: dict[str, dict] = {}
+
+    for abs_path, rel_path, mtime_ns, size_bytes in scanned:
+        seen_paths.add(rel_path)
+        prev = cached_files.get(rel_path)
+        if not force and prev and prev[1] == mtime_ns and prev[2] == size_bytes:
+            stats["skipped_mtime"] += 1
+            meta = json.loads(prev[3])
+            all_metas[meta.get("id", abs_path.stem)] = meta
+            continue
+
+        meta, body = parse_frontmatter(abs_path)
+        doc_id = meta.get("id", abs_path.stem)
+        anchors = re.findall(r'<a id="([^"]+)"></a>', body)
+        all_metas[doc_id] = meta
+        changed_docs.append((abs_path, rel_path, mtime_ns, size_bytes, meta, body, anchors))
+
+    # Remove deleted files
+    for stale_path in set(cached_files.keys()) - seen_paths:
+        stale_doc_id = cached_files[stale_path][0]
+        cur.execute("SELECT node_id FROM doc_nodes WHERE doc_path = ?", (stale_path,))
+        for (nid,) in cur.fetchall():
+            cur.execute("DELETE FROM doc_fts WHERE node_id = ?", (nid,))
+        cur.execute("DELETE FROM doc_nodes WHERE doc_path = ?", (stale_path,))
+        cur.execute("DELETE FROM doc_edges WHERE source_id = ?", (stale_doc_id,))
+        cur.execute("DELETE FROM file_cache WHERE doc_path = ?", (stale_path,))
+        stats["removed"] += 1
+
+    # Recompute supersession temporal bounds if any file changed or removed
+    if changed_docs or stats["removed"]:
+        superseded_by: dict[str, str] = {}
+        for meta in all_metas.values():
+            eff = meta.get("effective_date", "1970-01-01")
+            for sup in meta.get("supersedes", []):
+                if sup not in superseded_by or eff < superseded_by[sup]:
+                    superseded_by[sup] = eff
+
+        for _, rel_path, mtime_ns, size_bytes, meta, body, anchors in changed_docs:
+            doc_id = meta.get("id", Path(rel_path).stem)
+            eff_date = meta.get("effective_date", "1970-01-01")
+            valid_to = superseded_by.get(doc_id)
+            scope = meta.get("scope", meta.get("jurisdiction", "default"))
+            status = meta.get("status", "active")
+            title = meta.get("title", doc_id)
 
             cur.execute(
                 """
-                INSERT INTO doc_nodes (node_id, doc_id, doc_path, anchor, title, scope, status, page_num, valid_from, valid_to, content, content_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(node_id) DO UPDATE SET
-                    doc_path=excluded.doc_path, anchor=excluded.anchor, title=excluded.title,
-                    scope=excluded.scope, status=excluded.status, page_num=excluded.page_num,
-                    valid_from=excluded.valid_from, valid_to=excluded.valid_to,
-                    content=excluded.content, content_hash=excluded.content_hash
+                INSERT INTO file_cache (doc_path, doc_id, mtime_ns, size_bytes, meta_json, anchors_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(doc_path) DO UPDATE SET
+                    doc_id=excluded.doc_id, mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
+                    meta_json=excluded.meta_json, anchors_json=excluded.anchors_json
                 """,
-                (node_id, doc_id, doc["path"], anc or "", title, scope, status, page_num, eff_date, valid_to, excerpt, h),
+                (rel_path, doc_id, mtime_ns, size_bytes, json.dumps(meta), json.dumps(anchors)),
             )
-            cur.execute("DELETE FROM doc_fts WHERE node_id = ?", (node_id,))
-            cur.execute("INSERT INTO doc_fts (node_id, doc_id, anchor, content) VALUES (?, ?, ?, ?)", (node_id, doc_id, anc or "", f"{title} {excerpt}"))
-            stats["updated" if row else "inserted"] += 1
 
-        for sup in doc["meta"].get("supersedes", []):
-            cur.execute(
-                "INSERT OR IGNORE INTO doc_edges (source_id, target_id, relation_type, effective_from) VALUES (?, ?, 'SUPERSEDES', ?)",
-                (doc_id, sup, eff_date),
-            )
-            stats["edges"] += 1
-        for par in doc["meta"].get("parent_refs", []):
-            cur.execute(
-                "INSERT OR IGNORE INTO doc_edges (source_id, target_id, relation_type, effective_from) VALUES (?, ?, 'DERIVES_FROM', ?)",
-                (doc_id, par, eff_date),
-            )
-            stats["edges"] += 1
+            targets: list[str | None] = list(anchors) if anchors else [None]
+            active_doc_nodes: set[str] = set()
+            for anc in targets:
+                node_id = f"{doc_id}#{anc}" if anc else doc_id
+                active_doc_nodes.add(node_id)
+                excerpt, page_num = extract_anchor_slice(body, anc)
+                raw_key = f"{rel_path}|{title}|{scope}|{status}|{eff_date}|{valid_to}|{page_num}|{excerpt}"
+                h = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
-    # Remove stale nodes no longer in docs/
-    cur.execute("SELECT node_id FROM doc_nodes")
-    for (nid,) in cur.fetchall():
-        if nid not in active_nodes:
-            cur.execute("DELETE FROM doc_nodes WHERE node_id = ?", (nid,))
-            cur.execute("DELETE FROM doc_fts WHERE node_id = ?", (nid,))
+                cur.execute("SELECT content_hash FROM doc_nodes WHERE node_id = ?", (node_id,))
+                row = cur.fetchone()
+                if row and row[0] == h:
+                    stats["unchanged"] += 1
+                    continue
 
+                cur.execute(
+                    """
+                    INSERT INTO doc_nodes (node_id, doc_id, doc_path, anchor, title, scope, status, page_num, valid_from, valid_to, content, content_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(node_id) DO UPDATE SET
+                        doc_path=excluded.doc_path, anchor=excluded.anchor, title=excluded.title,
+                        scope=excluded.scope, status=excluded.status, page_num=excluded.page_num,
+                        valid_from=excluded.valid_from, valid_to=excluded.valid_to,
+                        content=excluded.content, content_hash=excluded.content_hash
+                    """,
+                    (node_id, doc_id, rel_path, anc or "", title, scope, status, page_num, eff_date, valid_to, excerpt, h),
+                )
+                cur.execute("DELETE FROM doc_fts WHERE node_id = ?", (node_id,))
+                cur.execute("INSERT INTO doc_fts (node_id, doc_id, anchor, content) VALUES (?, ?, ?, ?)", (node_id, doc_id, anc or "", f"{title} {excerpt}"))
+                stats["updated" if row else "inserted"] += 1
+
+            cur.execute("SELECT node_id FROM doc_nodes WHERE doc_path = ?", (rel_path,))
+            for (nid,) in cur.fetchall():
+                if nid not in active_doc_nodes:
+                    cur.execute("DELETE FROM doc_nodes WHERE node_id = ?", (nid,))
+                    cur.execute("DELETE FROM doc_fts WHERE node_id = ?", (nid,))
+
+            cur.execute("DELETE FROM doc_edges WHERE source_id = ?", (doc_id,))
+            for sup in meta.get("supersedes", []):
+                cur.execute(
+                    "INSERT OR IGNORE INTO doc_edges (source_id, target_id, relation_type, effective_from) VALUES (?, ?, 'SUPERSEDES', ?)",
+                    (doc_id, sup, eff_date),
+                )
+                stats["edges"] += 1
+            for par in meta.get("parent_refs", []):
+                cur.execute(
+                    "INSERT OR IGNORE INTO doc_edges (source_id, target_id, relation_type, effective_from) VALUES (?, ?, 'DERIVES_FROM', ?)",
+                    (doc_id, par, eff_date),
+                )
+                stats["edges"] += 1
+
+        # Refresh valid_to for existing docs superseded by newly changed docs
+        for sup_id, sup_date in superseded_by.items():
+            cur.execute("UPDATE doc_nodes SET valid_to = ? WHERE doc_id = ? AND (valid_to IS NULL OR valid_to != ?)", (sup_date, sup_id, sup_date))
+
+    cur.execute("SELECT COUNT(*) FROM doc_nodes")
+    stats["total_nodes"] = cur.fetchone()[0]
     conn.commit()
     conn.close()
-    stats["total_nodes"] = len(active_nodes)
     return stats
 
 
+def is_index_fresh() -> bool:
+    if not INDEX_DB.exists():
+        return False
+    conn = sqlite3.connect(INDEX_DB)
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT doc_path, mtime_ns, size_bytes FROM file_cache")
+        cached = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    except sqlite3.Error:
+        conn.close()
+        return False
+    conn.close()
+    scanned = _scan_markdown_files(DOCS_DIR)
+    if len(scanned) != len(cached):
+        return False
+    return all(cached.get(rel) == (mt, sz) for _, rel, mt, sz in scanned)
+
+
+def _load_docs_indexed() -> dict[str, dict]:
+    """Ensure SQLite mtime-cached index is fresh and return lightweight doc metadata map."""
+    sync_sqlite_index()
+    conn = sqlite3.connect(INDEX_DB)
+    cur = conn.cursor()
+    cur.execute("SELECT doc_path, doc_id, meta_json, anchors_json FROM file_cache ORDER BY doc_id")
+    docs = {}
+    for doc_path, doc_id, meta_json, anchors_json in cur.fetchall():
+        docs[doc_id] = {
+            "id": doc_id,
+            "path": doc_path,
+            "meta": json.loads(meta_json),
+            "anchors": json.loads(anchors_json),
+        }
+    conn.close()
+    return docs
+
+
+def resolve_ref_indexed(ref: str, cur: sqlite3.Cursor | None = None) -> tuple[bool, dict | None]:
+    path_part, anchor = ref.split("#", 1) if "#" in ref else (ref, None)
+    target = (ROOT / path_part).resolve()
+    if not target.is_relative_to(ROOT.resolve()) or not target.exists():
+        return False, None
+
+    own_conn = None
+    if cur is None:
+        sync_sqlite_index()
+        own_conn = sqlite3.connect(INDEX_DB)
+        cur = own_conn.cursor()
+
+    if anchor:
+        cur.execute("SELECT doc_id, page_num, content FROM doc_nodes WHERE doc_path = ? AND anchor = ? LIMIT 1", (path_part, anchor))
+    else:
+        cur.execute("SELECT doc_id, page_num, content FROM doc_nodes WHERE doc_path = ? LIMIT 1", (path_part,))
+    row = cur.fetchone()
+    if own_conn:
+        own_conn.close()
+
+    if row:
+        doc_id, page_num, content = row
+        cit = {"source_ref": ref, "doc_id": doc_id, "excerpt": content}
+        if page_num is not None:
+            cit["page"] = page_num
+        return True, cit
+
+    if anchor:
+        return False, None
+    return True, {"source_ref": ref, "excerpt": ""}
+
+
 def cmd_index(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
-    stats = sync_sqlite_index(docs)
-    return emit({"ok": True, "command": "index", "data": {"db_path": str(INDEX_DB.relative_to(ROOT)), **stats}, "citations": []}, args.json)
+    stats = sync_sqlite_index(force=args.force)
+    return emit({"ok": True, "command": "index", "data": {"db_path": str(INDEX_DB.relative_to(ROOT)), **stats}, "citations": []})
 
 
 def cmd_search(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
-    sync_sqlite_index(docs)
+    sync_sqlite_index()
     conn = sqlite3.connect(INDEX_DB)
     cur = conn.cursor()
     as_of = args.as_of or "9999-12-31"
@@ -257,23 +391,18 @@ def cmd_search(args: argparse.Namespace) -> int:
         rows = cur.fetchall()
     except sqlite3.OperationalError as exc:
         conn.close()
-        return emit({"ok": False, "error": {"code": "INVALID_QUERY", "message": str(exc)}}, args.json, code=2)
+        return emit(err_payload("search", "INVALID_QUERY", str(exc)), code=2)
     conn.close()
 
-    hits = []
-    cits = []
+    hits, cits = [], []
     for nid, did, dpath, anc, pnum, vfrom, vto, content in rows:
         ref = f"{dpath}#{anc}" if anc else dpath
         hits.append({"node_id": nid, "doc_id": did, "source_ref": ref, "page": pnum, "valid_from": vfrom, "valid_to": vto, "excerpt": content})
         cits.append({"source_ref": ref, "doc_id": did, "excerpt": content, **({"page": pnum} if pnum else {})})
-    return emit({"ok": True, "command": "search", "data": {"query": args.query, "as_of": args.as_of, "count": len(hits), "hits": hits}, "citations": cits}, args.json)
+    return emit({"ok": True, "command": "search", "data": {"query": args.query, "as_of": args.as_of, "count": len(hits), "hits": hits}, "citations": cits})
 
 
-def cmd_gaps(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
-    rules = load_rules()
-    processes = load_processes()
-
+def _compute_gaps(docs: dict[str, dict], rules: dict[str, dict], processes: list[dict]) -> dict:
     missing_docs: list[dict] = []
     seen: set[tuple[str, str, str]] = set()
     for doc in docs.values():
@@ -294,25 +423,21 @@ def cmd_gaps(args: argparse.Namespace) -> int:
             gref = st.get("gate_rule_ref")
             if gref and gref not in rules:
                 missing_rules.append({"process_id": proc["process_id"], "state_id": st["state_id"], "missing_rule_id": gref})
+    return {
+        "missing_external_docs_count": len(missing_docs),
+        "missing_external_docs": missing_docs,
+        "missing_rules_count": len(missing_rules),
+        "missing_rules": missing_rules,
+    }
 
-    return emit(
-        {
-            "ok": True,
-            "command": "gaps",
-            "data": {
-                "missing_external_docs_count": len(missing_docs),
-                "missing_external_docs": missing_docs,
-                "missing_rules_count": len(missing_rules),
-                "missing_rules": missing_rules,
-            },
-            "citations": [],
-        },
-        args.json,
-    )
+
+def cmd_gaps(args: argparse.Namespace) -> int:
+    docs = _load_docs_indexed()
+    return emit({"ok": True, "command": "gaps", "data": _compute_gaps(docs, load_rules(), load_processes()), "citations": []})
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
+    docs = _load_docs_indexed()
     tables = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(TABLES_DIR.glob("*/datapackage.json"))] if TABLES_DIR.exists() else []
     rules = load_rules()
     processes = load_processes()
@@ -332,61 +457,74 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         "processes": [{"process_id": p["process_id"], "title": p.get("title"), "states": len(p.get("states", []))} for p in processes],
         "rules": [{"rule_id": rid, "title": r.get("title")} for rid, r in rules.items()],
     }
-    return emit({"ok": True, "command": "inspect", "data": data, "citations": []}, args.json)
+    return emit({"ok": True, "command": "inspect", "data": data, "citations": []})
 
 
 def cmd_get(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
+    sync_sqlite_index()
     ref = args.ref
     doc_or_path, anchor = ref.split("#", 1) if "#" in ref else (ref, None)
 
-    doc = docs.get(doc_or_path) or next((d for d in docs.values() if d["path"] == doc_or_path), None)
-    if not doc:
-        return emit({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Document not found: {doc_or_path}"}}, args.json, code=3)
-    if anchor and anchor not in doc["anchors"]:
-        return emit({"ok": False, "error": {"code": "ANCHOR_NOT_FOUND", "message": f"Anchor '{anchor}' not in {doc['id']}"}}, args.json, code=3)
+    conn = sqlite3.connect(INDEX_DB)
+    cur = conn.cursor()
+    cur.execute("SELECT doc_path, doc_id, meta_json, anchors_json FROM file_cache WHERE doc_id = ? OR doc_path = ? LIMIT 1", (doc_or_path, doc_or_path))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        return emit(err_payload("get", "NOT_FOUND", f"Document not found: {doc_or_path}"), code=3)
 
-    full_ref = f"{doc['path']}#{anchor}" if anchor else doc["path"]
-    _, cit = resolve_ref(full_ref, docs)
-    return emit(
-        {"ok": True, "command": "get", "data": {"id": doc["id"], "meta": doc["meta"], "anchor": anchor, "anchors_available": doc["anchors"][:20]}, "citations": [cit] if cit else []},
-        args.json,
-    )
+    doc_path, doc_id, meta_json, anchors_json = row
+    anchors = json.loads(anchors_json)
+    if anchor and anchor not in anchors:
+        conn.close()
+        return emit(err_payload("get", "ANCHOR_NOT_FOUND", f"Anchor '{anchor}' not in {doc_id}"), code=3)
+
+    full_ref = f"{doc_path}#{anchor}" if anchor else doc_path
+    _, cit = resolve_ref_indexed(full_ref, cur)
+    conn.close()
+    return emit({"ok": True, "command": "get", "data": {"id": doc_id, "meta": json.loads(meta_json), "anchor": anchor, "anchors_available": anchors[:20]}, "citations": [cit] if cit else []})
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
-    doc = docs.get(args.doc_id)
-    if not doc:
-        return emit({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Unknown doc_id: {args.doc_id}"}}, args.json, code=3)
-    children = [d["id"] for d in docs.values() if args.doc_id in d["meta"].get("parent_refs", []) or args.doc_id in d["meta"].get("supersedes", [])]
+    sync_sqlite_index()
+    conn = sqlite3.connect(INDEX_DB)
+    cur = conn.cursor()
+    cur.execute("SELECT doc_path, meta_json FROM file_cache WHERE doc_id = ? LIMIT 1", (args.doc_id,))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        return emit(err_payload("trace", "NOT_FOUND", f"Unknown doc_id: {args.doc_id}"), code=3)
+
+    doc_path, meta_json = row
+    meta = json.loads(meta_json)
+    cur.execute("SELECT DISTINCT source_id FROM doc_edges WHERE target_id = ? ORDER BY source_id", (args.doc_id,))
+    children = [r[0] for r in cur.fetchall()]
+    conn.close()
     return emit(
         {
             "ok": True,
             "command": "trace",
             "data": {
-                "id": doc["id"],
-                "title": doc["meta"].get("title"),
-                "status": doc["meta"].get("status"),
-                "effective_date": doc["meta"].get("effective_date"),
-                "supersedes": doc["meta"].get("supersedes", []),
-                "parent_refs": doc["meta"].get("parent_refs", []),
+                "id": args.doc_id,
+                "title": meta.get("title"),
+                "status": meta.get("status"),
+                "effective_date": meta.get("effective_date"),
+                "supersedes": meta.get("supersedes", []),
+                "parent_refs": meta.get("parent_refs", []),
                 "referenced_by": children,
             },
-            "citations": [{"source_ref": doc["path"], "excerpt": doc["meta"].get("title", "")}],
-        },
-        args.json,
+            "citations": [{"source_ref": doc_path, "excerpt": meta.get("title", "")}],
+        }
     )
 
 
 def read_input_json(arg_val: str | None, default_payload: dict) -> dict:
     if not arg_val:
         return default_payload
-    raw = sys.stdin.read() if arg_val == "-" else arg_val
-    return json.loads(raw)
+    return json.loads(sys.stdin.read() if arg_val == "-" else arg_val)
 
 
-def eval_decision_rule(rule_id: str, payload: dict, docs: dict[str, dict]) -> tuple[dict, list[dict]]:
+def eval_decision_rule(rule_id: str, payload: dict) -> tuple[dict, list[dict]]:
     rule_path = RULES_DIR / f"{rule_id}.json"
     if not rule_path.exists():
         raise KeyError(f"Unknown rule: {rule_id}")
@@ -403,28 +541,23 @@ def eval_decision_rule(rule_id: str, payload: dict, docs: dict[str, dict]) -> tu
                 matched = False
                 break
         if matched:
-            _, cit = resolve_ref(row["source_ref"], docs)
+            _, cit = resolve_ref_indexed(row["source_ref"])
             return row["then"], [cit] if cit else []
     return {}, []
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
     try:
         payload = read_input_json(args.input, {"quality_score": 90})
     except json.JSONDecodeError as exc:
-        return emit({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, args.json, code=2)
+        return emit(err_payload("eval", "INVALID_JSON", str(exc)), code=2)
 
     try:
-        res, cits = eval_decision_rule(args.rule, payload, docs)
+        res, cits = eval_decision_rule(args.rule, payload)
     except KeyError as exc:
-        return emit({"ok": False, "error": {"code": "UNKNOWN_RULE", "message": str(exc)}}, args.json, code=2)
+        return emit(err_payload("eval", "UNKNOWN_RULE", str(exc)), code=2)
 
-    return emit({"ok": True, "command": "eval", "data": {**payload, **res}, "citations": cits}, args.json)
-
-
-def load_policy_roadmaps() -> list[dict]:
-    return [r for r in load_rules().values() if "policies" in r]
+    return emit({"ok": True, "command": "eval", "data": {**payload, **res}, "citations": cits})
 
 
 def _match_condition(cond: dict, state: dict) -> bool:
@@ -441,7 +574,7 @@ def _match_condition(cond: dict, state: dict) -> bool:
 
 
 def cmd_predict(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
+    sync_sqlite_index()
     default_state = {
         "scope": "repo-self",
         "as_of_date": args.as_of or "2026-12-13",
@@ -452,17 +585,18 @@ def cmd_predict(args: argparse.Namespace) -> int:
     try:
         state = read_input_json(args.input, default_state)
     except json.JSONDecodeError as exc:
-        return emit({"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, args.json, code=2)
+        return emit(err_payload("predict", "INVALID_JSON", str(exc)), code=2)
 
     if args.as_of:
         state["as_of_date"] = args.as_of
     as_of = state.get("as_of_date", "9999-12-31")
 
-    predictions = []
-    citations = []
+    predictions, citations = [], []
     seen_refs: set[str] = set()
+    conn = sqlite3.connect(INDEX_DB)
+    cur = conn.cursor()
 
-    for roadmap in load_policy_roadmaps():
+    for roadmap in [r for r in load_rules().values() if "policies" in r]:
         if roadmap.get("effective_date", "1970-01-01") > as_of:
             continue
         for pol in sorted(roadmap["policies"], key=lambda x: x["priority"]):
@@ -476,10 +610,11 @@ def cmd_predict(args: argparse.Namespace) -> int:
                 })
                 for ref in pol["source_refs"]:
                     if ref not in seen_refs:
-                        ok, cit = resolve_ref(ref, docs)
+                        ok, cit = resolve_ref_indexed(ref, cur)
                         if ok and cit:
                             citations.append(cit)
                             seen_refs.add(ref)
+    conn.close()
 
     process_status = []
     for proc in load_processes():
@@ -519,20 +654,21 @@ def cmd_predict(args: argparse.Namespace) -> int:
                 "next_policy_actions": predictions,
             },
             "citations": citations,
-        },
-        args.json,
+        }
     )
 
 
-def cmd_validate(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
+def _run_validation() -> dict:
+    docs = _load_docs_indexed()
     rules = load_rules()
     processes = load_processes()
-    required_fm = {"id", "type", "title", "effective_date", "status", "source_file", "source_sha256"}
     errors = []
 
+    conn = sqlite3.connect(INDEX_DB)
+    cur = conn.cursor()
+
     for doc in docs.values():
-        missing = sorted(required_fm - set(doc["meta"].keys()))
+        missing = sorted(REQUIRED_FRONTMATTER - set(doc["meta"].keys()))
         if missing:
             errors.append({"file": doc["path"], "code": "MISSING_FRONTMATTER", "missing": missing})
         src_file = doc["meta"].get("source_file")
@@ -549,7 +685,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
             refs.extend(pol.get("source_refs", []))
         for ref in refs:
             checked_refs += 1
-            ok, _ = resolve_ref(ref, docs)
+            ok, _ = resolve_ref_indexed(ref, cur)
             if not ok:
                 errors.append({"file": f"rules/{rid}.json", "code": "BROKEN_SOURCE_REF", "ref": ref})
 
@@ -563,7 +699,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
                 errors.append({"file": f"processes/{pid}.json", "code": "BROKEN_GATE_RULE_REF", "gate_rule_ref": gref})
         for ref in refs:
             checked_refs += 1
-            ok, _ = resolve_ref(ref, docs)
+            ok, _ = resolve_ref_indexed(ref, cur)
             if not ok:
                 errors.append({"file": f"processes/{pid}.json", "code": "BROKEN_SOURCE_REF", "ref": ref})
 
@@ -579,42 +715,47 @@ def cmd_validate(args: argparse.Namespace) -> int:
                 errors.append({"file": "REVIEW.md", "code": "NON_RELATIVE_LINK", "target": target})
                 continue
             path_part = target.split("#", 1)[0]
-            if not (ROOT / path_part).exists():
+            resolved = (ROOT / path_part).resolve()
+            if not resolved.is_relative_to(ROOT.resolve()) or not resolved.exists():
                 errors.append({"file": "REVIEW.md", "code": "BROKEN_REVIEW_LINK", "target": target})
                 continue
             if "#" in target:
-                ok, _ = resolve_ref(target, docs)
+                ok, _ = resolve_ref_indexed(target, cur)
                 if not ok:
                     errors.append({"file": "REVIEW.md", "code": "BROKEN_REVIEW_ANCHOR", "target": target})
 
-    if errors:
-        return emit({"ok": False, "command": "validate", "errors": errors}, args.json, code=3)
-    return emit(
-        {
-            "ok": True,
-            "command": "validate",
-            "data": {"docs_validated": len(docs), "processes_validated": len(processes), "source_refs_verified": checked_refs, "review_links_verified": checked_links},
-            "citations": [],
-        },
-        args.json,
-    )
+    conn.close()
+    return {
+        "ok": len(errors) == 0,
+        "docs_validated": len(docs),
+        "processes_validated": len(processes),
+        "source_refs_verified": checked_refs,
+        "review_links_verified": checked_links,
+        "errors": errors,
+    }
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    res = _run_validation()
+    if not res["ok"]:
+        return emit({"ok": False, "command": "validate", "errors": res["errors"]}, code=3)
+    res.pop("errors", None)
+    return emit({"ok": True, "command": "validate", "data": {k: v for k, v in res.items() if k != "ok"}, "citations": []})
 
 
 def _mermaid_id(raw: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_]", "_", raw)
 
 
-def cmd_visualize(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
-    roadmaps = load_policy_roadmaps()
+def _build_visual_mermaid() -> str:
+    docs = _load_docs_indexed()
+    roadmaps = [r for r in load_rules().values() if "policies" in r]
     processes = load_processes()
 
-    lines = ["flowchart LR"]
-    lines.append("  subgraph Docs[\"Document Hierarchy\"]")
+    lines = ["flowchart LR", "  subgraph Docs[\"Document Hierarchy\"]"]
     for doc in docs.values():
         nid = _mermaid_id(doc["id"])
-        status = doc["meta"].get("status", "")
-        lines.append(f'    {nid}["{doc["id"]}\\n({doc["meta"].get("type", "")} | {status})"]')
+        lines.append(f'    {nid}["{doc["id"]}\\n({doc["meta"].get("type", "")} | {doc["meta"].get("status", "")})"]')
     lines.append("  end")
 
     for doc in docs.values():
@@ -655,50 +796,25 @@ def cmd_visualize(args: argparse.Namespace) -> int:
                             lines.append(f'  {edge[0]} ==> {edge[1]}')
                         break
     lines.append("  end")
+    return "\n".join(lines)
 
-    mermaid_src = "\n".join(lines)
+
+def cmd_visualize(args: argparse.Namespace) -> int:
+    mermaid_src = _build_visual_mermaid()
     if args.out:
         out_path = ROOT / args.out
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(f"# Visual Map: Documents, Processes & Predictive Policies\n\n```mermaid\n{mermaid_src}\n```\n", encoding="utf-8")
 
     if args.json:
-        return emit({"ok": True, "command": "visualize", "data": {"format": "mermaid", "mermaid": mermaid_src, "written_to": args.out}, "citations": []}, True)
+        return emit({"ok": True, "command": "visualize", "data": {"format": "mermaid", "mermaid": mermaid_src, "written_to": args.out}, "citations": []})
     print(mermaid_src)
     return 0
 
 
-COMMAND_SCHEMAS = {
-    "inspect": {"args": [], "flags": ["--json"], "description": "Inventory canonical docs, tables, processes, and rules."},
-    "index": {"args": [], "flags": ["--json"], "description": "Incrementally update SQLite WAL + FTS5 + bitemporal index."},
-    "search": {"args": ["<query>"], "flags": ["--as-of YYYY-MM-DD", "--limit N", "--json"], "description": "Full-text FTS5 search with point-in-time filtering."},
-    "get": {"args": ["<doc-id>#<anchor>"], "flags": ["--json"], "description": "Fetch exact metadata, excerpt, and PDF page provenance."},
-    "trace": {"args": ["<doc-id>"], "flags": ["--json"], "description": "Trace supersedes, parent_refs, and referenced_by graph."},
-    "gaps": {"args": [], "flags": ["--json"], "description": "Detect dangling citations and missing external sources."},
-    "eval": {"args": [], "flags": ["--rule <id>", "--input <json|->", "--json"], "description": "Evaluate a decision table deterministically."},
-    "predict": {"args": [], "flags": ["--as-of YYYY-MM-DD", "--input <json|->", "--json"], "description": "Evaluate business processes + rules to predict blockers and next actions."},
-    "visualize": {"args": [], "flags": ["--out <path>", "--json"], "description": "Render Mermaid document, process, and policy graph."},
-    "validate": {"args": [], "flags": ["--json"], "description": "Validate schemas, processes, source_refs, and REVIEW.md links."},
-    "review": {"args": [], "flags": ["--out <path>", "--json"], "description": "Generate human-ready triaged review briefing."},
-    "schema": {"args": ["[command]"], "flags": ["--json"], "description": "On-demand schema introspection for progressive disclosure."},
-}
-
-
-def cmd_schema(args: argparse.Namespace) -> int:
-    if args.target:
-        if args.target not in COMMAND_SCHEMAS:
-            return emit(
-                {"ok": False, "error": {"code": "UNKNOWN_COMMAND", "message": f"Unknown command: {args.target}", "next_steps": "Run './ascode schema --json' to list valid commands."}},
-                args.json,
-                code=2,
-            )
-        return emit({"ok": True, "command": "schema", "data": {args.target: COMMAND_SCHEMAS[args.target]}, "citations": []}, args.json)
-    return emit({"ok": True, "command": "schema", "data": {"commands": COMMAND_SCHEMAS}, "citations": []}, args.json)
-
-
-def cmd_review(args: argparse.Namespace) -> int:
-    docs = load_all_docs()
-    roadmaps = load_policy_roadmaps()
+def _build_review_markdown() -> str:
+    docs = _load_docs_indexed()
+    roadmaps = [r for r in load_rules().values() if "policies" in r]
     processes = load_processes()
     docs_by_path = {d["path"]: d for d in docs.values()}
 
@@ -765,8 +881,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         "",
         "## 5. Quick Verification Commands",
         "```bash",
+        "./ascode doctor --json",
         "./ascode validate --json",
-        "./ascode index --json",
         "./ascode search \"bitemporal OR quality\" --json",
         "./ascode gaps --json",
         "./ascode predict --json",
@@ -774,23 +890,227 @@ def cmd_review(args: argparse.Namespace) -> int:
         "```",
         "",
     ])
-    md = "\n".join(lines)
+    return "\n".join(lines)
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    md = _build_review_markdown()
     if args.out:
         (ROOT / args.out).write_text(md, encoding="utf-8")
 
     if args.json:
-        return emit({"ok": True, "command": "review", "data": {"written_to": args.out, "markdown": md}, "citations": []}, True)
+        return emit({"ok": True, "command": "review", "data": {"written_to": args.out, "markdown": md}, "citations": []})
     print(md)
     return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    fixed_actions: list[str] = []
+    if args.fix:
+        sync_sqlite_index()
+        fixed_actions.append("synced_sqlite_index")
+        vis_path = ROOT / "reports" / "visual-map.md"
+        vis_path.parent.mkdir(parents=True, exist_ok=True)
+        vis_path.write_text(f"# Visual Map: Documents, Processes & Predictive Policies\n\n```mermaid\n{_build_visual_mermaid()}\n```\n", encoding="utf-8")
+        fixed_actions.append("refreshed_visual_map")
+        (ROOT / "REVIEW.md").write_text(_build_review_markdown(), encoding="utf-8")
+        fixed_actions.append("refreshed_review_briefing")
+
+    checks: list[dict] = []
+
+    # 1. Python runtime
+    py_ok = sys.version_info >= (3, 10)
+    checks.append({
+        "id": "python_runtime",
+        "name": "Python Runtime >= 3.10",
+        "status": "pass" if py_ok else "fail",
+        "message": f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        **({} if py_ok else {
+            "error": {"code": "ERR_PYTHON_VERSION", "retryable": False},
+            "next_steps": [{"actor": "user", "instruction": "Install Python 3.10 or newer."}],
+        }),
+    })
+
+    # 2. Extraction & SOTA Backends
+    has_pdftotext = shutil.which("pdftotext") is not None
+    has_pdftoppm = shutil.which("pdftoppm") is not None
+    sota_installed = [p for p in ("pymupdf4llm", "docling", "fastexcel", "zen_engine") if importlib.util.find_spec(p) is not None]
+    if has_pdftotext and has_pdftoppm:
+        checks.append({
+            "id": "extraction_backends",
+            "name": "PDF Extraction & VLM Render Backends",
+            "status": "pass",
+            "message": f"pdftotext + pdftoppm available; optional SOTA: {sota_installed or 'none (zero-dep mode)'}",
+        })
+    else:
+        checks.append({
+            "id": "extraction_backends",
+            "name": "PDF Extraction & VLM Render Backends",
+            "status": "warn",
+            "message": f"pdftotext={has_pdftotext}, pdftoppm={has_pdftoppm}",
+            "error": {"code": "WARN_PDF_TOOLS_MISSING", "retryable": True},
+            "next_steps": [{"actor": "user", "instruction": "Install poppler-utils (pdftotext/pdftoppm) for PDF extraction."}],
+        })
+
+    # 3. SQLite Index Freshness
+    fresh = is_index_fresh()
+    checks.append({
+        "id": "sqlite_index_freshness",
+        "name": "SQLite WAL + FTS5 Index Freshness",
+        "status": "pass" if fresh else "warn",
+        "message": "Index is fresh and mtime-synced." if fresh else "Index missing or stale relative to docs/.",
+        **({} if fresh else {
+            "error": {"code": "WARN_INDEX_STALE", "retryable": True},
+            "next_steps": [{"actor": "agent", "instruction": "Run './ascode doctor --fix --json' or './ascode index --json'."}],
+        }),
+    })
+
+    # 4. Integrity Validation (schemas, processes, source_refs, REVIEW.md links)
+    val = _run_validation()
+    checks.append({
+        "id": "integrity_validation",
+        "name": "Schemas, Processes, Anchors & Review Links",
+        "status": "pass" if val["ok"] else "fail",
+        "message": f"docs={val['docs_validated']}, processes={val['processes_validated']}, refs={val['source_refs_verified']}, review_links={val['review_links_verified']}",
+        **({} if val["ok"] else {
+            "error": {"code": "ERR_VALIDATION_FAILED", "retryable": True, "details": val["errors"][:5]},
+            "next_steps": [{"actor": "agent", "instruction": "Run './ascode validate --json' and fix broken refs/frontmatter."}],
+        }),
+    })
+
+    # 5. OCR / Extraction Quality Gate
+    q_script = SKILL_DIR / "scripts" / "check_text_quality.py"
+    q_proc = subprocess.run([sys.executable, str(q_script), str(DOCS_DIR), "--json"], capture_output=True, text=True)
+    if q_proc.returncode == 0:
+        q_data = json.loads(q_proc.stdout)
+        flagged = q_data.get("flagged_pages_total", 0)
+        checks.append({
+            "id": "extraction_quality_gate",
+            "name": "Unsupervised OCR/Text Quality Gate",
+            "status": "pass" if flagged == 0 else "warn",
+            "message": f"checked={q_data['files_checked']} files, flagged_pages={flagged}",
+            **({} if flagged == 0 else {
+                "error": {"code": "WARN_OCR_FLAGGED_PAGES", "retryable": True},
+                "next_steps": [{"actor": "agent", "instruction": "Inspect flagged pages and create surgical patches under corpus/patches/<doc-id>/page-<N>.md."}],
+            }),
+        })
+
+    # 6. Corpus Completeness & Dangling Gaps
+    gap_res = _compute_gaps(_load_docs_indexed(), load_rules(), load_processes())
+    g_count = gap_res["missing_external_docs_count"] + gap_res["missing_rules_count"]
+    checks.append({
+        "id": "corpus_completeness_gaps",
+        "name": "Dangling Citations & External Gaps",
+        "status": "pass" if g_count == 0 else "warn",
+        "message": f"missing_external_docs={gap_res['missing_external_docs_count']}, missing_rules={gap_res['missing_rules_count']}",
+        **({} if g_count == 0 else {
+            "error": {"code": "WARN_DANGLING_GAPS", "retryable": True},
+            "next_steps": [
+                {"actor": "agent", "instruction": "Run './ascode gaps --json' to list missing external sources and discovery hints."},
+                {"actor": "user", "instruction": "Verify official source candidates before ingesting into corpus/raw/."},
+            ],
+        }),
+    })
+
+    # 7. Agent Skill Structural Health
+    v_script = SKILL_DIR / "scripts" / "validate_skill.py"
+    v_proc = subprocess.run([sys.executable, str(v_script), str(SKILL_DIR), "--json"], capture_output=True, text=True)
+    v_ok = v_proc.returncode == 0
+    checks.append({
+        "id": "agent_skill_health",
+        "name": "Agent Skill Spec & Evals Integrity",
+        "status": "pass" if v_ok else "fail",
+        "message": "Skill frontmatter, relative links, and evals.json valid." if v_ok else "Skill validation failed.",
+        **({} if v_ok else {
+            "error": {"code": "ERR_SKILL_INVALID", "retryable": True},
+            "next_steps": [{"actor": "agent", "instruction": "Run validate_skill.py on .agents/skills/doc-as-code --json and fix reported errors."}],
+        }),
+    })
+
+    # 8. Git Repository Hygiene
+    git_dir = ROOT / ".git"
+    if git_dir.exists() and shutil.which("git"):
+        g_proc = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True)
+        leaked = [f for f in g_proc.stdout.splitlines() if f.startswith(FORBIDDEN_TRACKED_PREFIXES)]
+        checks.append({
+            "id": "git_hygiene",
+            "name": "Repository Hygiene (No Raw/Sandbox Leaks)",
+            "status": "pass" if not leaked else "fail",
+            "message": "No gitignored corpus/sandbox artifacts tracked." if not leaked else f"Tracked forbidden paths: {leaked[:5]}",
+            **({} if not leaked else {
+                "error": {"code": "ERR_HYGIENE_LEAK", "retryable": True},
+                "next_steps": [{"actor": "agent", "instruction": "Untrack leaked domain/cache paths via git rm --cached and check .gitignore."}],
+            }),
+        })
+
+    fails = sum(1 for c in checks if c["status"] == "fail")
+    warns = sum(1 for c in checks if c["status"] == "warn")
+    overall_status = "fail" if fails > 0 or (args.strict and warns > 0) else ("warn" if warns > 0 else "pass")
+    exit_code = 2 if (fails > 0 or (args.strict and warns > 0)) else 0
+
+    return emit(
+        {
+            "ok": exit_code == 0,
+            "command": "doctor",
+            "status": overall_status,
+            "summary": f"Doctor completed with {fails} failure(s) and {warns} warning(s).",
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "data": {"fixed": fixed_actions, "checks": checks},
+            "citations": [],
+        },
+        code=exit_code,
+    )
+
+
+COMMAND_SCHEMAS = {
+    "doctor": {"args": [], "flags": ["--fix", "--strict", "--json"], "description": "Run agent-ready environment, index, quality, gap, skill, and hygiene diagnostics."},
+    "inspect": {"args": [], "flags": ["--json"], "description": "Inventory canonical docs, tables, processes, and rules."},
+    "index": {"args": [], "flags": ["--force", "--json"], "description": "Incrementally update SQLite WAL + FTS5 + bitemporal index with mtime cache."},
+    "search": {"args": ["<query>"], "flags": ["--as-of YYYY-MM-DD", "--limit N", "--json"], "description": "Full-text FTS5 search with point-in-time filtering."},
+    "get": {"args": ["<doc-id>#<anchor>"], "flags": ["--json"], "description": "Fetch exact metadata, excerpt, and PDF page provenance."},
+    "trace": {"args": ["<doc-id>"], "flags": ["--json"], "description": "Trace supersedes, parent_refs, and referenced_by graph."},
+    "gaps": {"args": [], "flags": ["--json"], "description": "Detect dangling citations and missing external sources."},
+    "eval": {"args": [], "flags": ["--rule <id>", "--input <json|->", "--json"], "description": "Evaluate a decision table deterministically."},
+    "predict": {"args": [], "flags": ["--as-of YYYY-MM-DD", "--input <json|->", "--json"], "description": "Evaluate business processes + rules to predict blockers and next actions."},
+    "visualize": {"args": [], "flags": ["--out <path>", "--json"], "description": "Render Mermaid document, process, and policy graph."},
+    "validate": {"args": [], "flags": ["--json"], "description": "Validate schemas, processes, source_refs, and REVIEW.md links."},
+    "review": {"args": [], "flags": ["--out <path>", "--json"], "description": "Generate human-ready triaged review briefing."},
+    "schema": {"args": ["[command]"], "flags": ["--json"], "description": "On-demand schema introspection for progressive disclosure."},
+}
+
+
+def cmd_schema(args: argparse.Namespace) -> int:
+    if args.target:
+        if args.target not in COMMAND_SCHEMAS:
+            return emit(
+                err_payload(
+                    "schema",
+                    "UNKNOWN_COMMAND",
+                    f"Unknown command: {args.target}",
+                    next_steps=[{"actor": "agent", "instruction": "Run './ascode schema --json' to list valid commands."}],
+                ),
+                code=2,
+            )
+        return emit({"ok": True, "command": "schema", "data": {args.target: COMMAND_SCHEMAS[args.target]}, "citations": []})
+    return emit({"ok": True, "command": "schema", "data": {"commands": COMMAND_SCHEMAS}, "citations": []})
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agent-ready CLI for doc-as-code.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for name in ("inspect", "validate", "index", "gaps"):
+    for name in ("inspect", "validate", "gaps"):
         p = sub.add_parser(name)
         p.add_argument("--json", action="store_true")
+
+    p_doc = sub.add_parser("doctor")
+    p_doc.add_argument("--fix", action="store_true", help="Auto-fix safe deterministic issues (index, visual map, review briefing)")
+    p_doc.add_argument("--strict", action="store_true", help="Treat warnings as failures")
+    p_doc.add_argument("--json", action="store_true")
+
+    p_idx = sub.add_parser("index")
+    p_idx.add_argument("--force", action="store_true", help="Force re-hash even if mtime/size match")
+    p_idx.add_argument("--json", action="store_true")
 
     p_search = sub.add_parser("search")
     p_search.add_argument("query")
@@ -830,6 +1150,7 @@ def main() -> int:
 
     args = parser.parse_args()
     handlers = {
+        "doctor": cmd_doctor,
         "inspect": cmd_inspect,
         "index": cmd_index,
         "search": cmd_search,

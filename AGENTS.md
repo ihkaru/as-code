@@ -13,6 +13,7 @@ Repository instructions for AI coding agents and human reviewers working in `as-
 
 ## Agent-Ready CLI (`./ascode`)
 Always prefer `./ascode` over ad-hoc file grepping:
+- Diagnose full environment, index, quality, gaps & hygiene: `./ascode doctor --json` (or `--fix --json` to auto-heal index/maps)
 - Discover capabilities on demand: `./ascode schema --json`
 - Incremental SQLite FTS5/bitemporal index & search: `./ascode index --json` and `./ascode search "<query>" --as-of YYYY-MM-DD --json`
 - Detect dangling citations / external gaps: `./ascode gaps --json`

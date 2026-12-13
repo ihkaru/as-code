@@ -29,8 +29,8 @@ Single-entry, top-down human review briefing. All links use portable relative pa
 
 ## 5. Quick Verification Commands
 ```bash
+./ascode doctor --json
 ./ascode validate --json
-./ascode index --json
 ./ascode search "bitemporal OR quality" --json
 ./ascode gaps --json
 ./ascode predict --json
