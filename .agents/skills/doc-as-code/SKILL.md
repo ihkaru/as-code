@@ -1,0 +1,69 @@
+---
+name: doc-as-code
+description: >-
+  Maps heterogeneous, non-standardized documents (regulations, policies, SOPs,
+  technical guidelines, decrees, contracts, and spreadsheets) into lossless,
+  version-controlled as-code representations with deterministic rules, visual
+  maps, and agent-ready CLI contracts. Use when converting, structuring,
+  auditing, predicting policy/rule impacts, or building CLI/agent tooling over
+  unstructured or tabular documents in any domain.
+---
+
+# Document-to-Code (`doc-as-code`)
+
+Transforms heterogeneous, non-standardized documents into a **lossless, verifiable, and predictive as-code** repository for both humans and autonomous agents.
+
+## Core Principles
+
+1. **Lossless Canonical Source:** Preserve original wording, native section numbering, and spreadsheet formulas. Every addressable unit gets a stable anchor ID.
+2. **Bidirectional Traceability:** Every executable rule, decision table, or prediction MUST include `source_ref` pointing back to its canonical anchor.
+3. **Strict Separation of Layers:**
+   - `docs/` — Canonical Markdown + YAML frontmatter (human & LLM readable).
+   - `tables/` — Extracted CSV/JSON + Frictionless/LinkML schema (preserving formulas & multi-row headers).
+   - `rules/` — Declarative rules / DMN-style decision tables (`source_ref` required).
+   - `tests/` — Golden scenario tests verifying rule outcomes and citations.
+4. **Agent-Ready CLI:** All tooling must support `--json`, non-interactive `--input -`, visual graph export (`visualize`), and deterministic exit codes.
+
+## Workflow
+
+### Step 1: Inventory & Classify Raw Corpus
+Run the corpus inspector script on any raw document directory to catalog file types, sizes, hashes, and spreadsheet sheet names:
+```bash
+python3 .agents/skills/doc-as-code/scripts/inspect_corpus.py <raw-dir> --json
+```
+Classify each source into universal document archetypes:
+- `normative` — Binding rules, laws, contracts, charters, or standards.
+- `procedural` — Technical guidelines, SOPs, runbooks, or manuals.
+- `directive` — Decisions, decrees, memos, official letters, or approvals.
+- `tabular` — Spreadsheets, matrices, registries, or data catalogs.
+
+### Step 2: Extract to Lossless Canonical Format
+Read [format-spec.md](./references/format-spec.md) for the YAML frontmatter and anchor conventions.
+- **Documents (PDF, DOCX, HTML, TXT):** Use layout-aware extraction (`Docling`, `Marker`, `pdftotext`, or VLM/OCR if scanned). Apply **deterministic cleanup first** (strip repeating headers/footers, normalize excessive whitespace, fix broken hyphenation) while preserving native structural hierarchy (`Bab`/`Pasal`/`Diktum` or `Article`/`Section`/`Step`) as Markdown headings with `<a id="..."></a>` anchors and `<!-- page: N -->` markers.
+- **Extraction Quality Gate:** Run the quality detector to flag OCR typos, mojibake, or layout collapse before downstream rule mapping:
+  ```bash
+  python3 .agents/skills/doc-as-code/scripts/check_text_quality.py <docs-dir> --json
+  ```
+  Route only flagged pages (`needs_repair` / `escalate_vlm`) to surgical VLM/LLM repair with strict *no-rewrite, no-summarize* constraints. Store repaired pages as **surgical patch overlays** (`corpus/patches/<doc-id>/page-<N>.md`) so `corpus/raw/` stays immutable and re-running extraction remains idempotent.
+- **Spreadsheets (XLSX, XLS, CSV):** Export each sheet to clean UTF-8 CSV under `tables/<workbook-id>/` AND record sheet metadata, column schemas, and cell formulas in `datapackage.json`.
+- **Missing / Gated Sources:** Record inaccessible, broken, or external-only links in a corpus manifest so gaps remain explicit.
+
+### Step 3: Map Executable Rules, Decision Tables & Predictions
+- Extract conditional logic ("if ... then ...", "unless / except ...", thresholds, deadlines, state transitions) into `rules/` with explicit `effective_date`, `scope`, `priority` (for *defeasibility* when specific rules override general ones), and `source_ref`.
+- Convert spreadsheet logic matrices into DMN-style decision tables with explicit `hit_policy` (`UNIQUE`, `FIRST`, `PRIORITY`, or `COLLECT` for multi-action prediction).
+- For forward-looking planning/impact analysis, model state-to-action rules so a `predict` command can deterministically output required next steps with verbatim citations.
+
+### Step 4: Expose, Visualize & Validate via Agent-Ready CLI
+Read [cli-contract.md](./references/cli-contract.md) before building or updating CLI commands.
+Verify accuracy across four gates:
+1. **Schema & Reference Integrity (`validate`):** Every Markdown doc has valid frontmatter, every `source_file` exists, every `source_ref` resolves to an existing anchor in `docs/`, and all links in generated review briefings are valid relative paths.
+2. **Visual Audit (`visualize`):** Export a Mermaid dependency/decision graph so domain experts can visually verify hierarchies and rule triggers.
+3. **Golden Scenario Tests (`tests/`):** Assert expected outputs and citations on real and counterfactual inputs.
+4. **Agent Contract:** Confirm all CLI subcommands emit valid JSON under `--json` with zero ANSI codes or interactive prompts.
+
+### Step 5: Human Review & Audit Handoff
+Read [review-checklist.md](./references/review-checklist.md) and present a **triaged review summary** (e.g., `REVIEW.md`) using **portable relative paths**, **untruncated dual links** (canonical anchor + physical source file), and **inline-linked document mentions** in top-down order:
+1. Automated gate status (`validate` + `tests/`).
+2. Link to the generated visual map (`visualize`).
+3. Key `predict` / `eval` outcomes with verbatim citations and page/cell provenance.
+4. Highlighted items needing focused human attention (OCR/scans, complex Excel formulas, `needs_harmonization` docs, and unresolved external gaps).

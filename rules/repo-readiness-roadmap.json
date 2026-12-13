@@ -1,0 +1,60 @@
+{
+  "rule_id": "repo-readiness-roadmap",
+  "title": "Predictive Readiness Actions for Any as-code Repository",
+  "hit_policy": "COLLECT",
+  "effective_date": "2026-12-13",
+  "jurisdiction": "repo-self",
+  "source_ref": "docs/spec/ascode-governance.md#sec-2",
+  "policies": [
+    {
+      "policy_id": "ACT-REPAIR-OCR-PAGES",
+      "priority": 1,
+      "category": "extraction-quality",
+      "when": {
+        "has_flagged_ocr_pages": true
+      },
+      "prediction": {
+        "action": "Render flagged pages from raw PDFs and store surgical repairs in corpus/patches/<doc-id>/page-<N>.md.",
+        "urgency": "high",
+        "owner": "Ingestion Maintainer"
+      },
+      "source_refs": [
+        "docs/spec/extraction-pipeline.md#sec-2",
+        "docs/spec/extraction-pipeline.md#sec-3"
+      ]
+    },
+    {
+      "policy_id": "ACT-FIX-UNRESOLVED-REFS",
+      "priority": 2,
+      "category": "traceability",
+      "when": {
+        "has_broken_source_refs": true
+      },
+      "prediction": {
+        "action": "Resolve every broken source_ref in rules/ against canonical <a id=\"...\"></a> anchors in docs/.",
+        "urgency": "high",
+        "owner": "Rule Author"
+      },
+      "source_refs": [
+        "docs/spec/ascode-governance.md#sec-1",
+        "docs/spec/ascode-governance.md#sec-2"
+      ]
+    },
+    {
+      "policy_id": "ACT-REFRESH-REVIEW-BRIEFING",
+      "priority": 3,
+      "category": "human-review",
+      "when": {
+        "review_briefing_stale": true
+      },
+      "prediction": {
+        "action": "Regenerate REVIEW.md and reports/visual-map.md with portable relative links and run golden tests.",
+        "urgency": "medium",
+        "owner": "Repository Reviewer"
+      },
+      "source_refs": [
+        "docs/spec/ascode-governance.md#sec-3"
+      ]
+    }
+  ]
+}

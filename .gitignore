@@ -1,0 +1,31 @@
+# Local domain experiments & raw corpora (never push to template/framework repo)
+sandbox/
+corpus/raw/
+corpus/patches/
+corpus/MANIFEST.md
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Temporary / Scratch
+*.tmp
+*.bak
+scratch/

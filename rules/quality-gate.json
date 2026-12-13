@@ -1,0 +1,44 @@
+{
+  "rule_id": "quality-gate",
+  "title": "Document Page Extraction Quality Gate",
+  "hit_policy": "FIRST",
+  "effective_date": "2026-12-13",
+  "jurisdiction": "repo-self",
+  "source_ref": "docs/spec/extraction-pipeline.md#sec-2",
+  "inputs": [
+    { "name": "quality_score", "type": "number" }
+  ],
+  "outputs": [
+    { "name": "status", "type": "string" },
+    { "name": "next_step", "type": "string" }
+  ],
+  "rows": [
+    {
+      "priority": 1,
+      "when": { "quality_score_gte": 85 },
+      "then": {
+        "status": "clean",
+        "next_step": "Proceed to rule mapping and validation"
+      },
+      "source_ref": "docs/spec/extraction-pipeline.md#sec-2"
+    },
+    {
+      "priority": 2,
+      "when": { "quality_score_gte": 60 },
+      "then": {
+        "status": "needs_repair",
+        "next_step": "Apply deterministic regex cleanup or targeted repair patch"
+      },
+      "source_ref": "docs/spec/extraction-pipeline.md#sec-1"
+    },
+    {
+      "priority": 3,
+      "when": { "quality_score_gte": 0 },
+      "then": {
+        "status": "escalate_vlm",
+        "next_step": "Render page image and create surgical VLM patch overlay"
+      },
+      "source_ref": "docs/spec/extraction-pipeline.md#sec-3"
+    }
+  ]
+}
