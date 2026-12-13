@@ -37,15 +37,21 @@ Classify each source into universal document archetypes:
 - `directive` — Decisions, decrees, memos, official letters, or approvals.
 - `tabular` — Spreadsheets, matrices, registries, or data catalogs.
 
-### Step 2: Extract to Lossless Canonical Format
-Read [format-spec.md](./references/format-spec.md) for YAML frontmatter and anchor conventions, and [tooling-stack.md](./references/tooling-stack.md) to select the optimal accuracy-first parser tier.
-- **Documents (PDF, DOCX, HTML, TXT):** Use layout-aware extraction (`Docling`, `Marker`, `pdftotext`, or VLM/OCR if scanned). Apply **deterministic cleanup first** (strip repeating headers/footers, normalize excessive whitespace, fix broken hyphenation) while preserving native structural hierarchy (`Bab`/`Pasal`/`Diktum` or `Article`/`Section`/`Step`) as Markdown headings with `<a id="..."></a>` anchors and `<!-- page: N -->` markers.
-- **Extraction Quality Gate:** Run the quality detector to flag OCR typos, mojibake, or layout collapse before downstream rule mapping:
-  ```bash
-  python3 .agents/skills/doc-as-code/scripts/check_text_quality.py <docs-dir> --json
-  ```
-  Route only flagged pages (`needs_repair` / `escalate_vlm`) to surgical VLM/LLM repair with strict *no-rewrite, no-summarize* constraints. Store repaired pages as **surgical patch overlays** (`corpus/patches/<doc-id>/page-<N>.md`) so `corpus/raw/` stays immutable and re-running extraction remains idempotent.
-- **Spreadsheets (XLSX, XLS, CSV):** Export each sheet to clean UTF-8 CSV under `tables/<workbook-id>/` AND record sheet metadata, column schemas, and cell formulas in `datapackage.json`.
+### Step 2: Extract to Lossless Canonical Format (Smart Tiered Routing)
+Read [format-spec.md](./references/format-spec.md) for YAML frontmatter and anchor conventions, and [tooling-stack.md](./references/tooling-stack.md) for accuracy/speed trade-offs.
+First, detect the smartest available local backends:
+```bash
+python3 .agents/skills/doc-as-code/scripts/route_backends.py --json
+```
+- **Documents (PDF, DOCX, HTML, TXT):** Always use **progressive escalation**:
+  1. Run fast-path (`PyMuPDF4LLM` or `pdftotext -layout`) + **deterministic cleanup** (strip repeating headers/footers, normalize margin padding, fix hyphenation) while preserving native structural hierarchy (`Bab`/`Pasal`/`Diktum` or `Article`/`Section`/`Step`) as Markdown headings with `<a id="..."></a>` anchors and `<!-- page: N -->` markers.
+  2. Run the unsupervised **Quality Gate** across all extracted pages:
+     ```bash
+     python3 .agents/skills/doc-as-code/scripts/check_text_quality.py <docs-dir> --json
+     ```
+  3. Escalate **only** flagged pages (`needs_repair` / `escalate_vlm`) to **Docling** (MIT CPU default), **MinerU** (GPU / dense tables & formulas), or direct VLM image inspection (`pdftoppm` + vision). Store repaired pages as **surgical patch overlays** (`corpus/patches/<doc-id>/page-<N>.md`) so `corpus/raw/` stays immutable and re-running extraction remains idempotent.
+- **Spreadsheets (XLSX, XLS, CSV):** Use `fastexcel` / `python-calamine` (when installed) for fast value extraction and `openpyxl` / stdlib XML for formula extraction into clean UTF-8 CSVs under `tables/<workbook-id>/` + `datapackage.json` (`Sheet!Cell` formulas).
+- **Rules Engine:** Prefer GoRules `zen-engine` (Rust PyO3) for high-volume JDM decision tables when installed, or the zero-dependency JSON evaluator with `source_ref` citations.
 - **Missing / Gated Sources:** Record inaccessible, broken, or external-only links in a corpus manifest so gaps remain explicit.
 
 ### Step 3: Map Executable Rules, Decision Tables & Predictions
