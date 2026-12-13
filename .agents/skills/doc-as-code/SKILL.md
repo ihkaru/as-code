@@ -38,7 +38,7 @@ Classify each source into universal document archetypes:
 - `tabular` — Spreadsheets, matrices, registries, or data catalogs.
 
 ### Step 2: Extract to Lossless Canonical Format
-Read [format-spec.md](./references/format-spec.md) for the YAML frontmatter and anchor conventions.
+Read [format-spec.md](./references/format-spec.md) for YAML frontmatter and anchor conventions, and [tooling-stack.md](./references/tooling-stack.md) to select the optimal accuracy-first parser tier.
 - **Documents (PDF, DOCX, HTML, TXT):** Use layout-aware extraction (`Docling`, `Marker`, `pdftotext`, or VLM/OCR if scanned). Apply **deterministic cleanup first** (strip repeating headers/footers, normalize excessive whitespace, fix broken hyphenation) while preserving native structural hierarchy (`Bab`/`Pasal`/`Diktum` or `Article`/`Section`/`Step`) as Markdown headings with `<a id="..."></a>` anchors and `<!-- page: N -->` markers.
 - **Extraction Quality Gate:** Run the quality detector to flag OCR typos, mojibake, or layout collapse before downstream rule mapping:
   ```bash
@@ -60,6 +60,7 @@ Verify accuracy across four gates:
 2. **Visual Audit (`visualize`):** Export a Mermaid dependency/decision graph so domain experts can visually verify hierarchies and rule triggers.
 3. **Golden Scenario Tests (`tests/`):** Assert expected outputs and citations on real and counterfactual inputs.
 4. **Agent Contract:** Confirm all CLI subcommands emit valid JSON under `--json` with zero ANSI codes or interactive prompts.
+5. **Pre-Push Domain Hygiene:** In framework/template repositories, keep `corpus/raw/`, `corpus/patches/`, and `sandbox/` gitignored by default. Before any `git commit` or `git push`, inspect `git diff --cached --name-only` and `git ls-files` to ensure no private or domain-specific corpora leak into version control.
 
 ### Step 5: Human Review & Audit Handoff
 Read [review-checklist.md](./references/review-checklist.md) and present a **triaged review summary** (e.g., `REVIEW.md`) using **portable relative paths**, **untruncated dual links** (canonical anchor + physical source file), and **inline-linked document mentions** in top-down order:

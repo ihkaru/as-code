@@ -7,6 +7,7 @@ Confirm all deterministic checks pass before human review begins:
 - [ ] `validate --json` returns `"ok": true` (frontmatter schemas valid, zero broken `source_ref`s, all `source_file`s present, and all links in generated review briefings are valid relative paths).
 - [ ] `check_text_quality.py <docs-dir> --json` has been run to surface any `needs_repair` / `escalate_vlm` pages (OCR typos, weird symbols, layout collapse).
 - [ ] Golden scenario test suite passes (`tests/`).
+- [ ] **Repository Hygiene Gate:** `git ls-files` / `git diff --cached --name-only` contains zero unintended domain/raw files (`corpus/raw/`, `corpus/patches/`, `sandbox/` stay gitignored in framework repos).
 
 ## 1b. Portable & Complete Review Briefing Rules
 When generating `REVIEW.md` or any human review summary:
