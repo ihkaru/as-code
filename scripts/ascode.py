@@ -827,9 +827,40 @@ def cmd_visualize(args: argparse.Namespace) -> int:
 
 def _build_review_markdown() -> str:
     docs = _load_docs_indexed()
-    roadmaps = [r for r in load_rules().values() if "policies" in r]
+    rules = load_rules()
+    roadmaps = [r for r in rules.values() if "policies" in r]
     processes = load_processes()
     docs_by_path = {d["path"]: d for d in docs.values()}
+    gaps = _compute_gaps(docs, rules, processes)
+
+    # Run quality gate on docs/ if present
+    q_reports: list[dict] = []
+    flagged_total = 0
+    if DOCS_DIR.exists():
+        q_proc = subprocess.run(
+            [sys.executable, str(SKILL_DIR / "scripts" / "check_text_quality.py"), str(DOCS_DIR), "--json"],
+            capture_output=True,
+            text=True,
+        )
+        if q_proc.returncode == 0:
+            q_data = json.loads(q_proc.stdout)
+            q_reports = q_data.get("reports", [])
+            flagged_total = q_data.get("flagged_pages_total", 0)
+
+    clean_docs = sum(1 for r in q_reports if r.get("flagged_pages_count", 0) == 0)
+    flagged_docs = [r for r in q_reports if r.get("flagged_pages_count", 0) > 0]
+    harm_docs = [d for d in docs.values() if d["meta"].get("status") == "needs_harmonization"]
+    tables = []
+    if TABLES_DIR.exists():
+        for pkg_path in sorted(TABLES_DIR.glob("*/datapackage.json")):
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+            formulas = sum(r.get("formula_count", 0) for r in pkg.get("resources", []))
+            tables.append((pkg_path, pkg, formulas))
+
+    # Build dynamic sample commands tailored to the current workspace
+    first_doc = next(iter(docs.values()), None)
+    sample_ref = f"{first_doc['id']}#{first_doc['anchors'][0]}" if first_doc and first_doc["anchors"] else (first_doc["id"] if first_doc else "<doc-id>")
+    sample_word = next((w for w in re.findall(r"[A-Za-z]{5,}", first_doc["meta"].get("title", "")) if w.lower() not in {"untuk", "tentang", "nomor", "tahun"}), "data") if first_doc else "policy"
 
     def linkify_action(text: str) -> str:
         for doc in docs.values():
@@ -837,21 +868,51 @@ def _build_review_markdown() -> str:
                 text = text.replace(doc["id"], f"[{doc['id']}]({doc['path']})")
         return text
 
+    attention_count = len(flagged_docs) + len(harm_docs) + gaps["missing_external_docs_count"] + gaps["missing_rules_count"]
+    verdict = "READY FOR FAST SIGN-OFF" if attention_count == 0 else f"NEEDS FOCUSED REVIEW ({attention_count} exception item(s))"
+
     lines = [
         "# Review Briefing (`doc-as-code`)",
         "",
-        "Single-entry, top-down human review briefing. All links use portable relative paths (`Ctrl+Click`).",
+        "3-Tier Progressive Disclosure briefing for human audit. All links use portable relative paths (`Ctrl+Click`).",
         "",
-        "## 1. Automated Status & Visual Map",
-        f"- **Validated Canonical Docs:** `{len(docs)}` file(s) in [docs/](docs)",
-        f"- **Business Processes:** `{len(processes)}` workflow(s) in [processes/](processes)",
-        "- **Visual Dependency Map (Mermaid):** [reports/visual-map.md](reports/visual-map.md)",
+        "## Tier 1 — 5-Second Executive Verdict",
         "",
-        "## 2. Business Process Stages",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| **Verdict** | **{verdict}** |",
+        f"| **Fast Lane (Auto-Passed)** | `{clean_docs}/{len(docs)}` clean canonical docs, `{len(processes)}` process(es), `{len(tables)}` table package(s) |",
+        f"| **Focused Review Queue** | `{len(flagged_docs)}` doc(s) w/ flagged OCR pages (`{flagged_total}` pages), `{len(harm_docs)}` harmonization doc(s), `{gaps['missing_external_docs_count']}` external gap(s) |",
+        f"| **Visual Map** | [reports/visual-map.md](reports/visual-map.md) |",
+    ]
+    if (ROOT / "corpus" / "MANIFEST.md").exists():
+        lines.append("| **Corpus Manifest** | [corpus/MANIFEST.md](corpus/MANIFEST.md) |")
+
+    # Cap Tier-1 top highlights to max 5 items to prevent decision fatigue
+    highlights: list[str] = []
+    for d in harm_docs[:2]:
+        highlights.append(f"**Harmonization:** [{d['id']}.md]({d['path']}) (`status: needs_harmonization`)")
+    for r in flagged_docs[:2]:
+        rel_doc = str(Path(r["file"]).resolve().relative_to(ROOT.resolve()))
+        pnums = ", ".join(str(p["page"]) for p in r.get("flagged_pages", [])[:5])
+        highlights.append(f"**OCR Check:** [{Path(rel_doc).name}]({rel_doc}) ({r['flagged_pages_count']} flagged page(s): p.{pnums})")
+    for g in gaps["missing_external_docs"][:2]:
+        highlights.append(f"**External Gap:** `{g['missing_doc_id']}` (referenced via `{g['relation']}` by `{g['referenced_by']}`)")
+
+    if highlights:
+        lines.extend(["", "**Top High-Signal Findings (capped at 5):**"])
+        for h in highlights[:5]:
+            lines.append(f"- {h}")
+
+    lines.extend([
+        "",
+        "## Tier 2 — Processes, Policy Predictions & Exceptions",
+        "",
+        "### Business Process Stages",
         "",
         "| Process | Stage | Owner | SLA (h) | Remediation Policy | Source |",
         "|---|---|---|---:|---|---|",
-    ]
+    ])
     for proc in processes:
         for st in sorted(proc.get("states", []), key=lambda s: s["order"]):
             src_links = ", ".join(f"[{Path(r.split('#', 1)[0]).name}#{r.split('#', 1)[1]}]({r})" if "#" in r else f"[{Path(r).name}]({r})" for r in st.get("source_refs", []))
@@ -859,7 +920,7 @@ def _build_review_markdown() -> str:
 
     lines.extend([
         "",
-        "## 3. Predictive Policy Actions",
+        "### Predictive Policy Actions",
         "",
         "| Priority | Policy ID | Urgency | Action | Canonical & Physical Sources |",
         "|---|---|---|---|---|",
@@ -881,26 +942,57 @@ def _build_review_markdown() -> str:
                 ref_links.append(link_pair)
             lines.append(f"| P{pol['priority']} | `{pol['policy_id']}` | {pol['prediction']['urgency']} | {linkify_action(pol['prediction']['action'])} | {'<br>'.join(ref_links)} |")
 
-    harm_links = [
-        f"[{d['id']}.md]({d['path']})" + (f" ([{Path(d['meta']['source_file']).name}]({d['meta']['source_file']}))" if d["meta"].get("source_file") and (ROOT / d["meta"]["source_file"]).exists() else "")
-        for d in docs.values()
-        if d["meta"].get("status") == "needs_harmonization"
-    ]
-
     lines.extend([
         "",
-        "## 4. Focused Review Lane",
-        f"- **Documents needing harmonization:** {', '.join(harm_links) or 'None'}",
+        "<details>",
+        "<summary><strong>Focused Exception Details (OCR Pages, Harmonization, Spreadsheets & Gaps)</strong></summary>",
         "",
-        "## 5. Quick Verification Commands",
+    ])
+    harm_links = [
+        f"[{d['id']}.md]({d['path']})" + (f" ([{Path(d['meta']['source_file']).name}]({d['meta']['source_file']}))" if d["meta"].get("source_file") and (ROOT / d["meta"]["source_file"]).exists() else "")
+        for d in harm_docs
+    ]
+    lines.append(f"- **Needs Harmonization:** {', '.join(harm_links) or 'None'}")
+
+    if tables:
+        for pkg_path, pkg, formulas in tables:
+            rel_pkg = str(pkg_path.relative_to(ROOT))
+            raw_xl = pkg.get("source_file", "")
+            raw_link = f" ([{Path(raw_xl).name}]({raw_xl}))" if raw_xl and (ROOT / raw_xl).exists() else ""
+            lines.append(f"- **Spreadsheet:** [{pkg['name']}/datapackage.json]({rel_pkg}){raw_link} — `{len(pkg.get('resources', []))}` sheet(s), `{formulas}` formula(s)")
+    else:
+        lines.append("- **Spreadsheets:** None")
+
+    if flagged_docs:
+        for r in flagged_docs:
+            rel_doc = str(Path(r["file"]).resolve().relative_to(ROOT.resolve()))
+            pnums = ", ".join(str(p["page"]) for p in r.get("flagged_pages", []))
+            lines.append(f"- **Flagged OCR Pages:** [{rel_doc}]({rel_doc}) — pages: `{pnums}`")
+    else:
+        lines.append("- **Flagged OCR Pages:** None (`0` pages flagged)")
+
+    if gaps["missing_external_docs"]:
+        for g in gaps["missing_external_docs"]:
+            lines.append(f"- **Dangling External Ref:** `{g['missing_doc_id']}` (`{g['relation']}` from `{g['referenced_by']}`)")
+    else:
+        lines.append("- **Dangling External Refs:** None")
+    lines.extend(["", "</details>", ""])
+
+    lines.extend([
+        "## Tier 3 — Verification & Human Sign-Off",
+        "",
         "```bash",
-        "./ascode doctor --json",
-        "./ascode validate --json",
-        "./ascode search \"bitemporal OR quality\" --json",
+        "./ascode doctor --strict --json",
+        f"./ascode search \"{sample_word}\" --json",
+        f"./ascode get \"{sample_ref}\" --json",
         "./ascode gaps --json",
         "./ascode predict --json",
         "python3 -m unittest discover -s tests -v",
         "```",
+        "",
+        "| Reviewer | Date | Decision | Scope / Waiver Notes |",
+        "|---|---|---|---|",
+        "| _pending_ | _YYYY-MM-DD_ | `Pending` / `Approved` / `Approved with Waiver` | _Notes or temporary warning waivers_ |",
         "",
     ])
     return "\n".join(lines)

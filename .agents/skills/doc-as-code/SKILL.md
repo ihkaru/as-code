@@ -74,9 +74,9 @@ Verify accuracy across four gates:
 4. **Agent Contract:** Confirm all CLI subcommands emit valid JSON under `--json` with zero ANSI codes or interactive prompts.
 5. **Pre-Push Domain Hygiene:** In framework/template repositories, keep `corpus/raw/`, `corpus/patches/`, and `sandbox/` gitignored by default. Before any `git commit` or `git push`, inspect `git diff --cached --name-only` and `git ls-files` to ensure no private or domain-specific corpora leak into version control.
 
-### Step 5: Human Review & Audit Handoff
-Read [review-checklist.md](./references/review-checklist.md) and present a **triaged review summary** (e.g., `REVIEW.md`) using **portable relative paths**, **untruncated dual links** (canonical anchor + physical source file), and **inline-linked document mentions** in top-down order:
-1. Automated gate status (`validate` + `tests/`).
-2. Link to the generated visual map (`visualize`).
-3. Key `predict` / `eval` outcomes with verbatim citations and page/cell provenance.
-4. Highlighted items needing focused human attention (OCR/scans, complex Excel formulas, `needs_harmonization` docs, and unresolved external gaps).
+### Step 5: Agent Self-Review & 3-Tier Human Audit Handoff
+Read [review-checklist.md](./references/review-checklist.md) and **always run an automated self-review loop first** (`doctor --fix --json` + `tests/`) so technical errors are resolved before human review.
+Then present a **3-Tier Progressive Disclosure briefing** (`REVIEW.md`) using **portable relative paths**, **untruncated dual links** (canonical anchor + physical source file), and **noise capping** (summarize clean Fast-Lane docs into a single aggregate count; surface at most 3–5 high-impact findings at Tier 1):
+1. **Tier 1 (5-Second Verdict & Triage):** Overall health (`doctor`), Fast-Lane pass count vs. items requiring human attention.
+2. **Tier 2 (Evidence & Exceptions):** Active workflow stages, predictive actions with citations, flagged OCR pages, dangling gaps, `needs_harmonization` docs, and formula-bearing spreadsheets.
+3. **Tier 3 (Verification & Sign-Off):** Runnable CLI verification commands and a Human Attestation / Waiver Sign-Off block.

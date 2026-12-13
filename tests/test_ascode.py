@@ -122,8 +122,11 @@ class TestAsCodeCLI(unittest.TestCase):
 
         code_rev, res_rev = run_cli("review", "--json")
         self.assertEqual(code_rev, 0)
-        self.assertIn("Business Process Stages", res_rev["data"]["markdown"])
-        self.assertIn("docs/spec/extraction-pipeline.md#sec-2", res_rev["data"]["markdown"])
+        md = res_rev["data"]["markdown"]
+        self.assertIn("Tier 1 — 5-Second Executive Verdict", md)
+        self.assertIn("Business Process Stages", md)
+        self.assertIn("Tier 3 — Verification & Human Sign-Off", md)
+        self.assertIn("docs/spec/extraction-pipeline.md#sec-2", md)
 
     def test_skill_validator_and_helpers(self) -> None:
         skill_dir = ROOT / ".agents" / "skills" / "doc-as-code"

@@ -1,11 +1,16 @@
 # Human-in-the-Loop (HITL) Review Checklist
 
-Use this top-down review sequence so a human reviewer can audit an entire `doc-as-code` repository in minutes without reading raw PDFs from cover to cover.
+Use this **3-Tier Progressive Disclosure** review sequence so a human reviewer can audit an entire `doc-as-code` repository in minutes with minimal cognitive load.
 
-## 1. Automated Gate First (0s manual reading)
-Confirm all deterministic checks pass before human review begins:
-- [ ] `doctor --strict --json` returns `"status": "pass"` (covering runtime, index freshness, `validate`, OCR quality gate, zero dangling gaps, skill integrity, and git hygiene).
-- [ ] Golden scenario test suite passes (`tests/`).
+## 0. Mandatory Agent Self-Review Loop (Before Human Handoff)
+Before requesting human review, the agent MUST resolve all deterministic issues itself:
+- [ ] Run `doctor --fix --json` to sync the SQLite index, visual map, and review briefing.
+- [ ] Run golden scenario tests (`tests/`) and confirm 100% pass.
+
+## 1. Tier 1 — 5-Second Executive Verdict & Noise Cap
+Read only the top verdict card of `REVIEW.md` first:
+- [ ] Check overall status (`pass` vs `warn` vs `fail`) and Fast-Lane auto-pass count.
+- [ ] Surface **at most 3–5 high-signal findings** at Tier 1; aggregate clean docs into a single pass metric to prevent decision fatigue.
 
 ## 1b. Portable & Complete Review Briefing Rules
 When generating `REVIEW.md` or any human review summary:
@@ -14,28 +19,18 @@ When generating `REVIEW.md` or any human review summary:
 - **Inline Linkification:** Convert document names/aliases mentioned inside action prose into clickable relative Markdown links.
 - **Portable Relative Paths Only:** Never emit absolute paths or `file://` URIs in committed Markdown briefings so links work on any machine after `git clone`.
 
-## 2. Visual Big-Picture Audit (`visualize`)
-Inspect the generated Mermaid diagram (`visual-map.md`):
-- [ ] **Hierarchy & Supersession:** `supersedes` and `parent_refs` edges match domain reality.
-- [ ] **Rule Triggers:** Every policy/action node connects to the expected source documents.
+## 2. Tier 2 — Visual Map, Scenarios & Exceptions (`<details>`)
+Inspect only what needs judgment:
+- [ ] **Visual Audit (`visual-map.md`):** Confirm `supersedes`, `parent_refs`, process transitions, and policy triggers match domain reality.
+- [ ] **Scenarios & Counterfactuals (`predict` / `eval`):** Verify active outcomes and counterfactual negative tests.
+- [ ] **Citation Spot-Check (`get <doc#anchor>`):** Spot-check high-urgency excerpts, `page`/`cell` provenance, and conditional exceptions ("unless", "except", "kecuali").
+- [ ] **Exception Triage Lanes:**
+  - *Fast Lane:* Clean native-text docs passing quality gate & tests (skip manual reading).
+  - *Focused Review Lane:* Exact flagged OCR pages, Excel formula workbooks (`datapackage.json`), and `needs_harmonization` docs.
+  - *Gap Lane:* Dangling external references (`gaps --json`) and gated links in the manifest.
 
-## 3. Scenario & Prediction Audit (`predict` / `eval`)
-Review behavior through concrete input → output pairs rather than raw JSON:
-- [ ] **Active Scenarios:** Predicted actions, priorities, and owners make sense for the current state.
-- [ ] **Counterfactuals:** Test cases prove that inactive/pre-effective-date or gap-free states do *not* false-trigger.
-
-## 4. Citation Spot-Check (`get <doc#anchor>`)
-For high-urgency or high-risk rules only:
-- [ ] Inspect the returned `citations[].excerpt` and `page` / `cell_range` provenance.
-- [ ] Verify conditional exceptions ("unless", "except", "kecuali") are not lost.
-
-## 5. Triaged Raw Inspection (Exception-Only)
-Route documents into three review lanes instead of reviewing everything equally:
-- **Fast Lane (Auto-Pass):** Native-text PDFs with passing `validate` and golden tests.
-- **Focused Review Lane:** Scanned/OCR PDFs, complex multi-sheet Excel formulas (`datapackage.json`), and rules marked `needs_harmonization`.
-- **Exception / Gap Lane:** Missing, restricted, or `404` external links logged in the corpus manifest.
-
-## 6. Correction-to-Test Feedback Loop
-Whenever a human reviewer corrects an extracted fact, anchor, or rule outcome:
-1. Fix the canonical doc or rule.
-2. Add the corrected case as a new **golden test** in `tests/` so the mistake can never regress.
+## 3. Tier 3 — Attestation, Waivers & Feedback Loop
+Record final accountability at the bottom of `REVIEW.md`:
+- [ ] Record **Reviewer / Date / Decision** (`Approved` | `Approved with Waiver` | `Changes Requested`).
+- [ ] Log any temporarily accepted warnings/gaps with an expiry/follow-up owner.
+- [ ] **Correction-to-Test Feedback Loop:** Whenever a human corrects an extracted fact, anchor, or rule outcome, fix the source and add a **golden test** in `tests/` so it never regresses.
