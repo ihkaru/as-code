@@ -145,6 +145,11 @@ class TestAsCodeCLI(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertFalse(res["ok"])
 
+    def test_custom_root_flag(self) -> None:
+        code, res = run_cli("--root", str(ROOT), "validate", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(res["data"]["docs_validated"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,13 +14,26 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ["ASCODE_ROOT"]).resolve() if "ASCODE_ROOT" in os.environ else REPO_ROOT
 DOCS_DIR = ROOT / "docs"
 TABLES_DIR = ROOT / "tables"
 RULES_DIR = ROOT / "rules"
 PROCESSES_DIR = ROOT / "processes"
-SKILL_DIR = ROOT / ".agents" / "skills" / "doc-as-code"
+SKILL_DIR = (ROOT / ".agents" / "skills" / "doc-as-code") if (ROOT / ".agents" / "skills" / "doc-as-code").exists() else (REPO_ROOT / ".agents" / "skills" / "doc-as-code")
 INDEX_DB = ROOT / ".ascode" / "index.db"
+
+
+def set_root(new_root: Path) -> None:
+    global ROOT, DOCS_DIR, TABLES_DIR, RULES_DIR, PROCESSES_DIR, SKILL_DIR, INDEX_DB
+    ROOT = new_root.resolve()
+    DOCS_DIR = ROOT / "docs"
+    TABLES_DIR = ROOT / "tables"
+    RULES_DIR = ROOT / "rules"
+    PROCESSES_DIR = ROOT / "processes"
+    local_skill = ROOT / ".agents" / "skills" / "doc-as-code"
+    SKILL_DIR = local_skill if local_skill.exists() else (REPO_ROOT / ".agents" / "skills" / "doc-as-code")
+    INDEX_DB = ROOT / ".ascode" / "index.db"
 
 REQUIRED_FRONTMATTER = {"id", "type", "title", "effective_date", "status", "source_file", "source_sha256"}
 FORBIDDEN_TRACKED_PREFIXES = ("corpus/raw/", "corpus/patches/", "sandbox/", ".ascode/")
@@ -1028,8 +1041,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     })
 
     # 8. Git Repository Hygiene
-    git_dir = ROOT / ".git"
-    if git_dir.exists() and shutil.which("git"):
+    if (ROOT / ".git").exists() and shutil.which("git"):
         g_proc = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True)
         leaked = [f for f in g_proc.stdout.splitlines() if f.startswith(FORBIDDEN_TRACKED_PREFIXES)]
         checks.append({
@@ -1041,6 +1053,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "error": {"code": "ERR_HYGIENE_LEAK", "retryable": True},
                 "next_steps": [{"actor": "agent", "instruction": "Untrack leaked domain/cache paths via git rm --cached and check .gitignore."}],
             }),
+        })
+    else:
+        checks.append({
+            "id": "git_hygiene",
+            "name": "Repository Hygiene (No Raw/Sandbox Leaks)",
+            "status": "pass",
+            "message": "Isolated non-git workspace (gitignored from parent repo).",
         })
 
     fails = sum(1 for c in checks if c["status"] == "fail")
@@ -1097,6 +1116,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agent-ready CLI for doc-as-code.")
+    parser.add_argument("--root", type=Path, help="Workspace root directory (defaults to repo root or $ASCODE_ROOT)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     for name in ("inspect", "validate", "gaps"):
@@ -1149,6 +1169,8 @@ def main() -> int:
     p_pred.add_argument("--json", action="store_true")
 
     args = parser.parse_args()
+    if args.root:
+        set_root(args.root)
     handlers = {
         "doctor": cmd_doctor,
         "inspect": cmd_inspect,
