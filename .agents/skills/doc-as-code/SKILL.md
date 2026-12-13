@@ -48,13 +48,14 @@ First, detect the smartest available local backends:
 ```bash
 python3 .agents/skills/doc-as-code/scripts/route_backends.py --json
 ```
-- **Documents (PDF, DOCX, HTML, TXT):** Always use **progressive escalation**:
-  1. Run fast-path (`PyMuPDF4LLM` or `pdftotext -layout`) + **deterministic cleanup** (strip repeating headers/footers, normalize margin padding, fix hyphenation) while preserving native structural hierarchy (`Bab`/`Pasal`/`Diktum` or `Article`/`Section`/`Step`) as Markdown headings with `<a id="..."></a>` anchors and `<!-- page: N -->` markers.
-  2. Run the unsupervised **Quality Gate** across all extracted pages:
+- **Documents (PDF, DOCX, HTML, TXT):** Always use **4-Pass progressive escalation**:
+  1. **Pass 1 (Layout/Fast-Path):** Run `PyMuPDF4LLM` or `pdftotext -layout` preserving native structural hierarchy (`Bab`/`Pasal`/`Diktum` or `Article`/`Section`/`Step`) as Markdown headings with `<a id="..."></a>` anchors and `<!-- page: N -->` markers.
+  2. **Pass 2 (Deterministic Cleanup):** Strip repeating headers/footers/watermarks, normalize margin padding, fix hyphenation, and fix unambiguous OCR numeric/year glyphs (`O↔0`, `l/I/L↔1` in 4-digit years and `Pasal`/`Nomor` tokens) before touching any LLM.
+  3. **Pass 3 (Unsupervised Quality Gate):** Run `check_text_quality.py` across all extracted pages (filtering form-fill rules and valid unit/calendar suffixes):
      ```bash
      python3 .agents/skills/doc-as-code/scripts/check_text_quality.py <docs-dir> --json
      ```
-  3. Escalate **only** flagged pages (`needs_repair` / `escalate_vlm`) to **Docling** (MIT CPU default), **MinerU** (GPU / dense tables & formulas), or direct VLM image inspection (`pdftoppm` + vision). Store repaired pages as **surgical patch overlays** (`corpus/patches/<doc-id>/page-<N>.md`) so `corpus/raw/` stays immutable and re-running extraction remains idempotent.
+  4. **Pass 4 (Surgical VLM/LLM Patch + Diff Guardrail):** Escalate **only** flagged pages (`needs_repair` / `escalate_vlm`) to **Docling**, **MinerU**, or direct VLM image inspection (`pdftoppm` + vision). Store repaired pages as **surgical patch overlays** (`corpus/patches/<doc-id>/page-<N>.md`) and verify with `verify_patch_diff.py` so numbers and facts are never hallucinated.
 - **Spreadsheets (XLSX, XLS, CSV):** Use `fastexcel` / `python-calamine` (when installed) for fast value extraction and `openpyxl` / stdlib XML for formula extraction into clean UTF-8 CSVs under `tables/<workbook-id>/` + `datapackage.json` (`Sheet!Cell` formulas).
 - **Rules Engine:** Prefer GoRules `zen-engine` (Rust PyO3) for high-volume JDM decision tables when installed, or the zero-dependency JSON evaluator with `source_ref` citations.
 - **Missing / Gated Sources & Controlled External Discovery:** Run `gaps` detection to find dangling `parent_refs` / `supersedes` or unmapped external norms referenced by local docs. Record missing sources in a manifest, search only authoritative/official portals for candidates, and require human verification before ingesting external files into `corpus/raw/`.

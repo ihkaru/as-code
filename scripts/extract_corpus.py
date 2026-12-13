@@ -117,8 +117,12 @@ def slugify(text: str) -> str:
     return s or "item"
 
 
+def _fix_ocr_digits(token: str) -> str:
+    return token.translate(str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "L": "1"}))
+
+
 def clean_page_text(page_text: str) -> str:
-    """Apply deterministic cleanup: strip boilerplate/watermarks, fix OCR glyphs, normalize margins."""
+    """Apply deterministic cleanup: strip boilerplate/watermarks, fix OCR glyphs/years, normalize margins."""
     boilerplate_patterns = [
         re.compile(r"^\*\s*Dokumen ini telah ditandatangani secara elektronik.*$", re.I),
         re.compile(r"^\*\s*Pindai kode QR di samping.*$", re.I),
@@ -126,7 +130,9 @@ def clean_page_text(page_text: str) -> str:
         re.compile(r"^SK\s+No\s*\d+[A-Z]?\s*$", re.I),
     ]
     ocr_word_fixes = [
-        (re.compile(r"\bPasal\s+(\d*)O(\d*)\b"), r"Pasal \g<1>0\g<2>"),
+        (re.compile(r"\bPasal\s*([0-9OoIlL]+)\b"), lambda m: f"Pasal {_fix_ocr_digits(m.group(1))}" if any(c.isdigit() for c in m.group(1)) else m.group(0)),
+        (re.compile(r"\b([12][0Oo][0-9OoIlL]{2})\b"), lambda m: _fix_ocr_digits(m.group(1)) if any(c in "OoIlL" for c in m.group(1)) else m.group(0)),
+        (re.compile(r"\b(Nomor|Tahun)\s+([0-9OoIlL]+)\b"), lambda m: f"{m.group(1)} {_fix_ocr_digits(m.group(2))}" if any(c.isdigit() for c in m.group(2)) else m.group(0)),
         (re.compile(r"\b(\d+)O\b"), r"\g<1>0"),
         (re.compile(r"\bl(\d+)l\b"), r"(\1)"),
         (re.compile(r"\bpen5rusunan\b", re.I), "penyusunan"),

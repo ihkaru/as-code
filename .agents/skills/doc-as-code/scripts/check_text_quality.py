@@ -15,23 +15,29 @@ OCR_ANOMALY_PATTERNS = [
     re.compile(r"(.)\1{4,}"),                                   # 5+ repeated chars
 ]
 
-IGNORE_MIXED_TOKEN = re.compile(r"^(?:pasal-\d+|bab-[ivx]+|uu-\d+|pp-\d+|sk-\d+|l\d+-\d+|\d+(?:st|nd|rd|th))$", re.I)
+IGNORE_MIXED_TOKEN = re.compile(
+    r"^(?:pasal-\d+|bab-[ivx]+|uu-\d+|pp-\d+|sk-\d+|l\d+-\d+|\d+(?:st|nd|rd|th|[hm]|kb|mb|gb|mib|ms|kg|cm|mm|km|ha|hz))$",
+    re.I,
+)
+FORM_FILL_RULE = re.compile(r"[._…]{5,}")
 
 
 def score_page(text: str) -> dict:
-    total_chars = max(1, len(text))
-    non_ascii_weird = sum(1 for ch in text if ord(ch) == 0xFFFD or (ord(ch) < 32 and ch not in "\n\r\t"))
-    punct_chars = sum(1 for ch in text if ch in "~|^`\\")
-    alnum_chars = sum(1 for ch in text if ch.isalnum())
+    # Mask intentional form fill-in lines (____, ....., ………) before checking repetition loops
+    eval_text = FORM_FILL_RULE.sub(" ", text)
+    total_chars = max(1, len(eval_text))
+    non_ascii_weird = sum(1 for ch in eval_text if ord(ch) == 0xFFFD or (ord(ch) < 32 and ch not in "\n\r\t"))
+    punct_chars = sum(1 for ch in eval_text if ch in "~|^`\\")
+    alnum_chars = sum(1 for ch in eval_text if ch.isalnum())
 
     anomalies = []
     for pat in OCR_ANOMALY_PATTERNS:
-        for m in pat.finditer(text):
+        for m in pat.finditer(eval_text):
             tok = m.group(0)
             if not IGNORE_MIXED_TOKEN.match(tok):
                 anomalies.append(tok)
 
-    lines = [ln for ln in text.splitlines() if ln.strip()]
+    lines = [ln for ln in eval_text.splitlines() if ln.strip()]
     excessive_pad_lines = sum(1 for ln in lines if "     " in ln)
     pad_ratio = excessive_pad_lines / max(1, len(lines))
     noise_ratio = (non_ascii_weird + punct_chars) / total_chars

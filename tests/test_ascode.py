@@ -167,6 +167,24 @@ class TestAsCodeCLI(unittest.TestCase):
         self.assertEqual(ascode._find_unlinked_mentions(linked, pats), [])
         self.assertEqual(len(ascode._find_unlinked_mentions("Plain Policy 12/2026 text", pats)), 1)
 
+    def test_quality_gate_false_positives_and_diff_guardrail(self) -> None:
+        skill_scripts = ROOT / ".agents" / "skills" / "doc-as-code" / "scripts"
+        sys.path.insert(0, str(skill_scripts))
+        import check_text_quality  # noqa: E402
+        import verify_patch_diff  # noqa: E402
+
+        form_page = "Tahun 1439H / 2018M\nNama: ________________________\nAlamat: ......................"
+        res_q = check_text_quality.score_page(form_page)
+        self.assertEqual(res_q["status"], "clean")
+
+        res_ok = verify_patch_diff.verify_patch("Tahun 2Ol9 Pasal2O9", "Tahun 2019 Pasal 209")
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["dropped_numbers"], [])
+
+        res_bad = verify_patch_diff.verify_patch("Pasal 10 tahun 2026 nilai 5000", "Completely rewritten text")
+        self.assertFalse(res_bad["ok"])
+        self.assertTrue(len(res_bad["dropped_numbers"]) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()
