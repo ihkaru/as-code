@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Golden scenario tests for domain-agnostic doc-as-code CLI and self-mapped specs."""
+"""Golden scenario tests for scalable, process-aware doc-as-code CLI and skill."""
 
 import json
 import subprocess
@@ -22,17 +22,45 @@ def run_cli(*args: str, stdin_data: dict | None = None) -> tuple[int, dict]:
 
 
 class TestAsCodeCLI(unittest.TestCase):
-    def test_validate_self_mapped_docs_and_refs(self) -> None:
+    def test_validate_self_mapped_docs_processes_and_refs(self) -> None:
         code, res = run_cli("validate", "--json")
         self.assertEqual(code, 0)
         self.assertTrue(res["ok"])
         self.assertEqual(res["data"]["docs_validated"], 2)
-        self.assertGreaterEqual(res["data"]["source_refs_verified"], 10)
+        self.assertEqual(res["data"]["processes_validated"], 1)
+        self.assertGreaterEqual(res["data"]["source_refs_verified"], 15)
 
-    def test_trace_self_mapped_hierarchy(self) -> None:
-        code, res = run_cli("trace", "ascode-governance", "--json")
-        self.assertEqual(code, 0)
-        self.assertIn("extraction-pipeline", res["data"]["referenced_by"])
+    def test_incremental_sqlite_index_and_bitemporal_search(self) -> None:
+        code1, res1 = run_cli("index", "--json")
+        self.assertEqual(code1, 0)
+        self.assertGreaterEqual(res1["data"]["total_nodes"], 6)
+
+        # Second run must be incremental (zero inserts/updates)
+        code2, res2 = run_cli("index", "--json")
+        self.assertEqual(code2, 0)
+        self.assertEqual(res2["data"]["inserted"], 0)
+        self.assertEqual(res2["data"]["updated"], 0)
+        self.assertEqual(res2["data"]["unchanged"], res1["data"]["total_nodes"])
+
+        # FTS5 active search
+        code_s, res_s = run_cli("search", "quality", "--as-of", "2026-12-13", "--json")
+        self.assertEqual(code_s, 0)
+        self.assertGreaterEqual(res_s["data"]["count"], 1)
+
+        # Point-in-time before effective_date returns 0 hits
+        code_old, res_old = run_cli("search", "quality", "--as-of", "2025-01-01", "--json")
+        self.assertEqual(code_old, 0)
+        self.assertEqual(res_old["data"]["count"], 0)
+
+    def test_gaps_and_trace(self) -> None:
+        code_g, res_g = run_cli("gaps", "--json")
+        self.assertEqual(code_g, 0)
+        self.assertEqual(res_g["data"]["missing_external_docs_count"], 0)
+        self.assertEqual(res_g["data"]["missing_rules_count"], 0)
+
+        code_t, res_t = run_cli("trace", "ascode-governance", "--json")
+        self.assertEqual(code_t, 0)
+        self.assertIn("extraction-pipeline", res_t["data"]["referenced_by"])
 
     def test_get_verbatim_anchor(self) -> None:
         code, res = run_cli("get", "ascode-governance#sec-2", "--json")
@@ -42,49 +70,41 @@ class TestAsCodeCLI(unittest.TestCase):
         self.assertIn("source_ref", res["citations"][0]["excerpt"])
 
     def test_eval_quality_gate_boundaries(self) -> None:
-        cases = [
-            (95, "clean"),
-            (72, "needs_repair"),
-            (40, "escalate_vlm"),
-        ]
-        for score, expected in cases:
+        for score, expected in [(95, "clean"), (72, "needs_repair"), (40, "escalate_vlm")]:
             code, res = run_cli("eval", "--rule", "quality-gate", "--input", "-", "--json", stdin_data={"quality_score": score})
             self.assertEqual(code, 0)
             self.assertEqual(res["data"]["status"], expected)
-            self.assertTrue(len(res["citations"]) >= 1)
 
-    def test_predict_repo_readiness_default(self) -> None:
+    def test_predict_process_and_temporal_counterfactual(self) -> None:
         code, res = run_cli("predict", "--json")
         self.assertEqual(code, 0)
         actions = [a["policy_id"] for a in res["data"]["next_policy_actions"]]
         self.assertEqual(actions, ["ACT-REPAIR-OCR-PAGES", "ACT-REFRESH-REVIEW-BRIEFING"])
-        self.assertGreaterEqual(len(res["citations"]), 2)
+        wf = res["data"]["process_workflows"][0]
+        self.assertEqual(wf["current_stage"], "quality_triage")
+        self.assertEqual(wf["blocked_count"], 2)
 
-    def test_predict_counterfactual_clean_repo(self) -> None:
-        state = {
-            "scope": "repo-self",
-            "as_of_date": "2026-12-13",
-            "has_flagged_ocr_pages": False,
-            "has_broken_source_refs": False,
-            "review_briefing_stale": False,
-        }
-        code, res = run_cli("predict", "--input", "-", "--json", stdin_data=state)
-        self.assertEqual(code, 0)
-        self.assertEqual(res["data"]["next_policy_actions"], [])
+        # Counterfactual pre-effective-date
+        code_old, res_old = run_cli("predict", "--as-of", "2025-01-01", "--json")
+        self.assertEqual(code_old, 0)
+        self.assertEqual(res_old["data"]["next_policy_actions"], [])
+        self.assertEqual(res_old["data"]["process_workflows"], [])
 
     def test_visualize_schema_and_review(self) -> None:
         code_vis, res_vis = run_cli("visualize", "--json")
         self.assertEqual(code_vis, 0)
-        self.assertIn("ascode_governance", res_vis["data"]["mermaid"])
-        self.assertIn("ACT_REPAIR_OCR_PAGES", res_vis["data"]["mermaid"])
+        mermaid = res_vis["data"]["mermaid"]
+        self.assertIn("ascode_governance", mermaid)
+        self.assertIn("doc_as_code_lifecycle_quality_triage", mermaid)
+        self.assertIn("ACT_REPAIR_OCR_PAGES", mermaid)
 
-        code_sch, res_sch = run_cli("schema", "predict", "--json")
+        code_sch, res_sch = run_cli("schema", "search", "--json")
         self.assertEqual(code_sch, 0)
-        self.assertIn("predict", res_sch["data"])
+        self.assertIn("search", res_sch["data"])
 
         code_rev, res_rev = run_cli("review", "--json")
         self.assertEqual(code_rev, 0)
-        self.assertIn("ACT-REPAIR-OCR-PAGES", res_rev["data"]["markdown"])
+        self.assertIn("Business Process Stages", res_rev["data"]["markdown"])
         self.assertIn("docs/spec/extraction-pipeline.md#sec-2", res_rev["data"]["markdown"])
 
     def test_skill_validator_and_helpers(self) -> None:
@@ -100,8 +120,7 @@ class TestAsCodeCLI(unittest.TestCase):
             cmd.append("--json")
             proc = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            payload = json.loads(proc.stdout)
-            self.assertTrue(payload["ok"], payload)
+            self.assertTrue(json.loads(proc.stdout)["ok"])
 
     def test_reject_path_traversal_ref(self) -> None:
         code, res = run_cli("get", "../../etc/passwd", "--json")

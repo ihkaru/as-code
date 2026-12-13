@@ -23,9 +23,11 @@ Transforms heterogeneous, non-standardized documents into a **lossless, verifiab
 3. **Strict Separation of Layers:**
    - `docs/` — Canonical Markdown + YAML frontmatter (human & LLM readable).
    - `tables/` — Extracted CSV/JSON + Frictionless/LinkML schema (preserving formulas & multi-row headers).
+   - `processes/` — State-machine business process workflows (`states[]`, `owner`, `sla_hours`, `blocking_condition`, `source_refs`).
    - `rules/` — Declarative rules / DMN-style decision tables (`source_ref` required).
    - `tests/` — Golden scenario tests verifying rule outcomes and citations.
-4. **Agent-Ready CLI:** All tooling must support `--json`, non-interactive `--input -`, visual graph export (`visualize`), and deterministic exit codes.
+4. **Scalability & Incremental Indexing:** Use an embedded SQLite WAL + FTS5 + bitemporal index (`.ascode/index.db`) with content-hash incremental upserts for fast search and point-in-time queries across large corpora.
+5. **Agent-Ready CLI:** All tooling must support `--json`, non-interactive `--input -`, visual graph export (`visualize`), gap detection (`gaps`), and deterministic exit codes.
 
 ## Workflow
 
@@ -55,12 +57,13 @@ python3 .agents/skills/doc-as-code/scripts/route_backends.py --json
   3. Escalate **only** flagged pages (`needs_repair` / `escalate_vlm`) to **Docling** (MIT CPU default), **MinerU** (GPU / dense tables & formulas), or direct VLM image inspection (`pdftoppm` + vision). Store repaired pages as **surgical patch overlays** (`corpus/patches/<doc-id>/page-<N>.md`) so `corpus/raw/` stays immutable and re-running extraction remains idempotent.
 - **Spreadsheets (XLSX, XLS, CSV):** Use `fastexcel` / `python-calamine` (when installed) for fast value extraction and `openpyxl` / stdlib XML for formula extraction into clean UTF-8 CSVs under `tables/<workbook-id>/` + `datapackage.json` (`Sheet!Cell` formulas).
 - **Rules Engine:** Prefer GoRules `zen-engine` (Rust PyO3) for high-volume JDM decision tables when installed, or the zero-dependency JSON evaluator with `source_ref` citations.
-- **Missing / Gated Sources:** Record inaccessible, broken, or external-only links in a corpus manifest so gaps remain explicit.
+- **Missing / Gated Sources & Controlled External Discovery:** Run `gaps` detection to find dangling `parent_refs` / `supersedes` or unmapped external norms referenced by local docs. Record missing sources in a manifest, search only authoritative/official portals for candidates, and require human verification before ingesting external files into `corpus/raw/`.
 
-### Step 3: Map Executable Rules, Decision Tables & Predictions
+### Step 3: Map Business Processes, Executable Rules & Predictions
+- Model end-to-end **business processes** under `processes/` as declarative state machines (`states[]`, `owner`, `sla_hours`, `gate_rule_ref`, `blocking_condition`, `next_states`, `source_refs`) so predictions reflect *where* an entity is in the workflow and *what blocks the next stage*.
 - Extract conditional logic ("if ... then ...", "unless / except ...", thresholds, deadlines, state transitions) into `rules/` with explicit `effective_date`, `scope`, `priority` (for *defeasibility* when specific rules override general ones), and `source_ref`.
 - Convert spreadsheet logic matrices into DMN-style decision tables with explicit `hit_policy` (`UNIQUE`, `FIRST`, `PRIORITY`, or `COLLECT` for multi-action prediction).
-- For forward-looking planning/impact analysis, model state-to-action rules so a `predict` command can deterministically output required next steps with verbatim citations.
+- Combine `processes/` + `rules/` + temporal validity (`as_of_date`) so `predict` deterministically outputs current stage, bottlenecks, and prioritized next actions with verbatim citations.
 
 ### Step 4: Expose, Visualize & Validate via Agent-Ready CLI
 Read [cli-contract.md](./references/cli-contract.md) before building or updating CLI commands.

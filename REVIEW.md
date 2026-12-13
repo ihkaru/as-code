@@ -4,9 +4,19 @@ Single-entry, top-down human review briefing. All links use portable relative pa
 
 ## 1. Automated Status & Visual Map
 - **Validated Canonical Docs:** `2` file(s) in [docs/](docs)
+- **Business Processes:** `1` workflow(s) in [processes/](processes)
 - **Visual Dependency Map (Mermaid):** [reports/visual-map.md](reports/visual-map.md)
 
-## 2. Predictive Policy Actions
+## 2. Business Process Stages
+
+| Process | Stage | Owner | SLA (h) | Remediation Policy | Source |
+|---|---|---|---:|---|---|
+| `doc-as-code-lifecycle` | `1. ingest_and_clean` | Ingestion Maintainer | 1 | `-` | [extraction-pipeline.md#sec-1](docs/spec/extraction-pipeline.md#sec-1) |
+| `doc-as-code-lifecycle` | `2. quality_triage` | Ingestion Maintainer | 4 | `ACT-REPAIR-OCR-PAGES` | [extraction-pipeline.md#sec-2](docs/spec/extraction-pipeline.md#sec-2), [extraction-pipeline.md#sec-3](docs/spec/extraction-pipeline.md#sec-3) |
+| `doc-as-code-lifecycle` | `3. rule_and_gap_mapping` | Rule Author | 8 | `ACT-FIX-UNRESOLVED-REFS` | [ascode-governance.md#sec-2](docs/spec/ascode-governance.md#sec-2) |
+| `doc-as-code-lifecycle` | `4. human_review_release` | Repository Reviewer | 2 | `ACT-REFRESH-REVIEW-BRIEFING` | [ascode-governance.md#sec-3](docs/spec/ascode-governance.md#sec-3) |
+
+## 3. Predictive Policy Actions
 
 | Priority | Policy ID | Urgency | Action | Canonical & Physical Sources |
 |---|---|---|---|---|
@@ -14,13 +24,15 @@ Single-entry, top-down human review briefing. All links use portable relative pa
 | P2 | `ACT-FIX-UNRESOLVED-REFS` | high | Resolve every broken source_ref in rules/ against canonical <a id="..."></a> anchors in docs/. | [ascode-governance.md#sec-1](docs/spec/ascode-governance.md#sec-1) ([AGENTS.md](AGENTS.md))<br>[ascode-governance.md#sec-2](docs/spec/ascode-governance.md#sec-2) |
 | P3 | `ACT-REFRESH-REVIEW-BRIEFING` | medium | Regenerate REVIEW.md and reports/visual-map.md with portable relative links and run golden tests. | [ascode-governance.md#sec-3](docs/spec/ascode-governance.md#sec-3) ([AGENTS.md](AGENTS.md)) |
 
-## 3. Focused Review Lane
+## 4. Focused Review Lane
 - **Documents needing harmonization:** None
 
-## 4. Quick Verification Commands
+## 5. Quick Verification Commands
 ```bash
 ./ascode validate --json
+./ascode index --json
+./ascode search "bitemporal OR quality" --json
+./ascode gaps --json
 ./ascode predict --json
-./ascode get "ascode-governance#sec-2" --json
 python3 -m unittest discover -s tests -v
 ```

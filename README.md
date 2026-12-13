@@ -19,9 +19,12 @@ flowchart LR
   Gate -- "clean (>=85)" --> Docs["docs/<br/>Canonical MD + Anchors"]
   Gate -- "flagged (<85)" --> Patch["corpus/patches/<br/>Surgical VLM Overlay"] --> Docs
   Router --> Tables["tables/<br/>CSV + datapackage.json"]
-  Docs --> Rules["rules/<br/>Decision Tables & Roadmaps"]
-  Tables --> Rules
-  Rules --> CLI["./ascode CLI<br/>predict · eval · trace · get"]
+  Docs --> Index[(".ascode/index.db<br/>SQLite FTS5 + Bitemporal")]
+  Docs --> Proc["processes/<br/>State-Machine Workflows"]
+  Tables --> Rules["rules/<br/>Decision Tables & Roadmaps"]
+  Proc --> Rules
+  Index --> CLI["./ascode CLI<br/>predict · search · gaps · get"]
+  Rules --> CLI
   CLI --> Review["REVIEW.md & visual-map.md<br/>(Top-Down Human Audit)"]
 ```
 
@@ -70,7 +73,10 @@ Instead of guessing from raw prose, querying current state returns **prioritized
 | **Loss of legal/procedural detail** | Preserves exact wording, `<!-- page: N -->` provenance, and `<a id="..."></a>` anchors | [`docs/`](docs/spec/ascode-governance.md) |
 | **OCR typos & broken scans** | Fast-path + unsupervised quality gate (`~144 ms / 236 pages`) flags only bad pages for surgical `corpus/patches/` | [`check_text_quality.py`](.agents/skills/doc-as-code/scripts/check_text_quality.py) |
 | **Hidden Excel formulas** | Extracts clean UTF-8 CSVs alongside Frictionless `datapackage.json` preserving `Sheet!Cell` formulas | [`tables/`](.agents/skills/doc-as-code/references/format-spec.md) |
-| **Slow policy/impact prediction** | Declarative decision tables (`eval`) and state-to-action rules (`predict`) with mandatory `source_ref`s | [`rules/`](rules/repo-readiness-roadmap.json) |
+| **Complex multi-step workflows** | Models end-to-end business processes (`processes/`) with owners, SLAs, and blocking conditions | [`doc-lifecycle.json`](processes/doc-lifecycle.json) |
+| **Scaling to 1,000+ docs** | Incremental SHA-256 SQLite WAL + FTS5 + bitemporal index (`--as-of YYYY-MM-DD`) | [`./ascode index` / `search`](scripts/ascode.py) |
+| **Missing / external references** | Detects dangling `parent_refs` & `supersedes` (`gaps`) to guide controlled web discovery | [`./ascode gaps`](scripts/ascode.py) |
+| **Slow policy/impact prediction** | Combines active workflow states (`processes/`) + rules (`rules/`) with mandatory `source_ref`s | [`repo-readiness-roadmap.json`](rules/repo-readiness-roadmap.json) |
 | **Hard-to-audit changes** | Auto-generated Mermaid dependency maps + single-page `REVIEW.md` with portable relative links | [`REVIEW.md`](REVIEW.md), [`visual-map.md`](reports/visual-map.md) |
 | **AI agent context bloat** | `./ascode schema --json` progressive introspection + domain-agnostic `SKILL.md` | [`AGENTS.md`](AGENTS.md), [`SKILL.md`](.agents/skills/doc-as-code/SKILL.md) |
 
@@ -96,7 +102,14 @@ Requires **Python 3.10+** (zero external `pip` dependencies for the core CLI, qu
 # 2. Validate frontmatter, source files, anchor refs, and REVIEW.md links
 ./ascode validate --json
 
-# 3. Predict prioritized next actions with verbatim citations
+# 3. Build incremental SQLite FTS5/bitemporal index & search point-in-time
+./ascode index --json
+./ascode search "bitemporal OR quality" --as-of 2026-12-13 --json
+
+# 4. Detect dangling citations / missing external sources
+./ascode gaps --json
+
+# 5. Predict current workflow blockers & prioritized next actions
 ./ascode predict --json
 
 # 4. Evaluate a decision table deterministically

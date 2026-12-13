@@ -72,4 +72,34 @@ Inspired by Catala, L4, and DMN:
     }
   ]
 }
+
+## 4. Business Processes (`processes/<workflow-id>.json`)
+
+State-machine representation inspired by Serverless Workflow and BPMN+DMN:
+
+```json
+{
+  "process_id": "approval-workflow",
+  "title": "Standard Review & Approval Process",
+  "scope": "org-global",
+  "effective_date": "2026-01-01",
+  "source_ref": "docs/policies/policy-retention-2026.md#sec-4",
+  "states": [
+    {
+      "state_id": "intake",
+      "order": 1,
+      "title": "Intake & Validation",
+      "owner": "Operations Lead",
+      "sla_hours": 24,
+      "gate_rule_ref": "retention-tier-eval",
+      "blocking_condition": { "missing_metadata": true },
+      "source_refs": ["docs/policies/policy-retention-2026.md#sec-4-1"],
+      "next_states": ["approval"]
+    }
+  ]
+}
+```
+
+## 5. Embedded Bitemporal & FTS5 Index (`.ascode/index.db`)
+- Store `doc_nodes` (`node_id`, `doc_id`, `anchor`, `valid_from`, `valid_to`, `content_hash`), `doc_edges` (`CITES`, `SUPERSEDES`, `PARENT_OF`), and `doc_fts` (`FTS5`) in SQLite WAL mode for incremental updates and millisecond search across thousands of documents.
 ```

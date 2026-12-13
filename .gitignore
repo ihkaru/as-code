@@ -1,4 +1,5 @@
-# Local domain experiments & raw corpora (never push to template/framework repo)
+# Local domain experiments, index cache & raw corpora (never push to template/framework repo)
+.ascode/
 sandbox/
 corpus/raw/
 corpus/patches/

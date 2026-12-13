@@ -24,14 +24,17 @@ All CLI tools built with `doc-as-code` MUST follow these rules so autonomous age
 ```
 
 ## 3. Standard Subcommands
-- `inspect` — Inventory documents, anchors, tables, and rules.
+- `inspect` — Inventory documents, anchors, tables, processes, and rules.
+- `index` — Incrementally build/update the SQLite WAL + FTS5 + bitemporal index (`.ascode/index.db`).
+- `search <query> [--as-of YYYY-MM-DD]` — Full-text FTS5 search across all indexed clauses with point-in-time filtering.
 - `get <anchor-ref>` — Return exact canonical text + metadata for `doc-id#anchor`.
 - `trace <doc-id>` — Show parent/child/supersession graph for a document.
+- `gaps` — Detect dangling `parent_refs` / `supersedes` / missing external sources and emit discovery hints.
 - `eval --rule <rule-id> --input -` — Evaluate a decision table deterministically with `citations`.
-- `predict --input -` — Evaluate current state against policy/action rules to output prioritized next steps with `citations`.
-- `visualize [--out <path>]` — Render dependency and policy-trigger graphs (e.g., Mermaid) for human audit.
+- `predict [--as-of YYYY-MM-DD] --input -` — Evaluate active business processes (`processes/`) + rules (`rules/`) + temporal validity to output current stage, bottlenecks, and prioritized next steps with `citations`.
+- `visualize [--out <path>]` — Render dependency, process-flow, and policy-trigger graphs (Mermaid) for human audit.
 - `review [--out <path>]` — Generate a portable, relative-linked human review briefing with complete (untruncated) canonical and physical source links.
-- `validate` — Verify all frontmatter schemas, physical `source_file` existence, `source_ref` anchor resolution, and relative-link integrity in generated review briefings.
+- `validate` — Verify all frontmatter schemas, `processes/` links, physical `source_file` existence, `source_ref` anchor resolution, and relative-link integrity in generated review briefings.
 
 ## 4. Exit Codes
 - `0`: Success

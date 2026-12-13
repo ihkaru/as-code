@@ -1,0 +1,64 @@
+{
+  "process_id": "doc-as-code-lifecycle",
+  "title": "End-to-End Heterogeneous Document-to-Code Lifecycle",
+  "version": "1.0.0",
+  "scope": "repo-self",
+  "effective_date": "2026-12-13",
+  "source_ref": "docs/spec/ascode-governance.md#sec-1",
+  "states": [
+    {
+      "state_id": "ingest_and_clean",
+      "order": 1,
+      "title": "Ingest Corpus & Deterministic Cleanup",
+      "owner": "Ingestion Maintainer",
+      "sla_hours": 1,
+      "inputs": ["raw_corpus"],
+      "outputs": ["canonical_docs", "extracted_tables"],
+      "gate_rule_ref": "quality-gate",
+      "source_refs": ["docs/spec/extraction-pipeline.md#sec-1"],
+      "next_states": ["quality_triage"]
+    },
+    {
+      "state_id": "quality_triage",
+      "order": 2,
+      "title": "Unsupervised OCR Quality Gate & Surgical Patching",
+      "owner": "Ingestion Maintainer",
+      "sla_hours": 4,
+      "inputs": ["canonical_docs"],
+      "outputs": ["clean_docs", "patch_overlays"],
+      "blocking_condition": { "has_flagged_ocr_pages": true },
+      "remediation_policy_id": "ACT-REPAIR-OCR-PAGES",
+      "source_refs": [
+        "docs/spec/extraction-pipeline.md#sec-2",
+        "docs/spec/extraction-pipeline.md#sec-3"
+      ],
+      "next_states": ["rule_and_gap_mapping"]
+    },
+    {
+      "state_id": "rule_and_gap_mapping",
+      "order": 3,
+      "title": "Map Rules, Trace Citations & Resolve External Gaps",
+      "owner": "Rule Author",
+      "sla_hours": 8,
+      "inputs": ["clean_docs", "extracted_tables"],
+      "outputs": ["declarative_rules", "gap_manifest"],
+      "blocking_condition": { "has_broken_source_refs": true },
+      "remediation_policy_id": "ACT-FIX-UNRESOLVED-REFS",
+      "source_refs": ["docs/spec/ascode-governance.md#sec-2"],
+      "next_states": ["human_review_release"]
+    },
+    {
+      "state_id": "human_review_release",
+      "order": 4,
+      "title": "Generate Portable Review Briefing & Release",
+      "owner": "Repository Reviewer",
+      "sla_hours": 2,
+      "inputs": ["declarative_rules", "clean_docs"],
+      "outputs": ["REVIEW.md", "reports/visual-map.md"],
+      "blocking_condition": { "review_briefing_stale": true },
+      "remediation_policy_id": "ACT-REFRESH-REVIEW-BRIEFING",
+      "source_refs": ["docs/spec/ascode-governance.md#sec-3"],
+      "next_states": []
+    }
+  ]
+}
